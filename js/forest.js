@@ -10,21 +10,25 @@
   var CHAT_BG = 'linear-gradient(180deg, rgba(5, 18, 12, 0.86), rgba(4, 15, 10, 0.94)), url("__URL__") center 38% / cover no-repeat';
 
   // ---------- Forest backdrop ----------
-  // The scene is shipped as a small gzip+base64 SVG and unpacked in the browser,
-  // so the page needs fewer bytes than the raw vector file.
+  // The photo is a compact WebP image, stored in the repo as nine base64 text
+  // parts (so it can be shipped with plain static files). The parts are joined
+  // and decoded here, then used as the backdrop for landing and chat views.
+  var FOREST_PARTS = [
+    'assets/forest.webp.part00', 'assets/forest.webp.part01', 'assets/forest.webp.part02',
+    'assets/forest.webp.part03', 'assets/forest.webp.part04', 'assets/forest.webp.part05',
+    'assets/forest.webp.part06', 'assets/forest.webp.part07', 'assets/forest.webp.part08'
+  ];
+
   (function loadForest() {
-    if (!window.fetch || !window.DecompressionStream || !window.Response || !window.URL) return;
-    fetch('assets/forest.svg.gz.b64')
-      .then(function (r) { if (!r.ok) throw new Error('forest'); return r.text(); })
-      .then(function (b64) {
-        var bin = atob(b64.replace(/\s+/g, ''));
+    if (!window.fetch || !window.atob || !window.Blob || !window.URL) return;
+    Promise.all(FOREST_PARTS.map(function (p) {
+      return fetch(p).then(function (r) { if (!r.ok) throw new Error('forest'); return r.text(); });
+    }))
+      .then(function (texts) {
+        var bin = atob(texts.join('').replace(/\s+/g, ''));
         var bytes = new Uint8Array(bin.length);
         for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-        return new Response(stream).text();
-      })
-      .then(function (svg) {
-        var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        var url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
         var bg = document.getElementById('sceneBg');
         if (bg) bg.style.backgroundImage = 'url("' + url + '")';
         var chatView = document.getElementById('chatView');
