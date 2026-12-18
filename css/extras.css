@@ -430,3 +430,31 @@
   .tree-btn span { display: none; }
   .tree-btn { padding: 9px; }
 }
+
+/* ==========================================================================
+   Profile modal + avatar images (GIFs loop on their own in <img>)
+   ========================================================================== */
+
+.avatar { overflow: hidden; }
+.avatar-img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+
+button.me-chip { font: inherit; color: inherit; cursor: pointer; }
+button.me-chip:hover { border-color: rgba(186, 240, 206, 0.55); }
+button.me-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.profile-modal { width: min(460px, calc(100vw - 28px)); }
+.profile-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(6, 22, 15, 0.66);
+}
+.profile-photo-wrap { flex: none; }
+.profile-avatar { width: 88px; height: 88px; font-size: 1.9rem; }
+.profile-meta { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.profile-name { font-family: var(--serif); font-weight: 700; font-size: 1.25rem; overflow-wrap: anywhere; }
+.profile-email { font-size: 0.84rem; color: var(--muted); overflow-wrap: anywhere; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -9,7 +9,7 @@
   <title>Joegetta MoBetta — Team</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1f17'/%3E%3Cpath d='M32 8 14 34h10L16 46h12v10h8V46h12L40 34h10z' fill='%237fd4a2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/styles.css">
-  <link rel="stylesheet" href="css/extras.css?v=20261218d">
+  <link rel="stylesheet" href="css/extras.css?v=20261218e">
 </head>
 <body>
 
@@ -29,7 +29,6 @@
       <button id="adminBtn" class="admin-btn" type="button" aria-label="Joegetta Mobetta Team Chat — open team sign in">
         <span class="admin-btn-label">Joegetta Mobetta Team Chat</span>
       </button>
-      <p class="landing-note">Private team area. Members only.</p>
     </main>
   </section>
 
@@ -68,6 +67,7 @@
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z" fill="currentColor"/></svg>
         </button>
         <div id="mainMenu" class="main-menu" role="menu" hidden>
+          <button id="menuProfile" class="menu-item" type="button" role="menuitem">Profile</button>
           <button id="menuWorkspace" class="menu-item" type="button" role="menuitem">Workspace</button>
           <div class="menu-sep"></div>
           <button id="menuTree" class="menu-item" type="button" role="menuitem">Chat roots</button>
@@ -85,13 +85,13 @@
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5zm0 7a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zm0 11c-2 0-3.9-1-5-2.6.2-1.7 3.3-2.6 5-2.6s4.8.9 5 2.6c-1.1 1.6-3 2.6-5 2.6z" fill="currentColor"/></svg>
           <span>Team</span>
         </button>
-        <div class="me-chip" id="meChip" title="">
+        <button class="me-chip" id="meChip" type="button" title="Open profile">
           <span class="avatar avatar-sm" id="meAvatar">?</span>
           <span class="me-text">
             <span class="me-name" id="meName">…</span>
             <span class="role-badge" id="meRole">…</span>
           </span>
-        </div>
+        </button>
         <button id="signOutBtn" class="btn btn-ghost header-btn" type="button" title="Sign out">
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5v-2H5V5h5zm5.6 4.6L14.2 9l2 2H8v2h8.2l-2 2 1.4 1.4L20 12z" fill="currentColor"/></svg>
           <span class="hide-sm">Sign out</span>
@@ -248,6 +248,37 @@
     </div>
   </div>
 
+  <!-- ===================== PROFILE MODAL ===================== -->
+  <div id="profileModal" class="overlay modal-overlay" hidden>
+    <div class="modal profile-modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+      <div class="modal-head">
+        <h2 id="profileTitle">My profile</h2>
+        <button class="icon-btn modal-close" type="button" data-close="profileModal" aria-label="Close profile">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="profile-card">
+          <div class="profile-photo-wrap">
+            <span class="avatar profile-avatar" id="profileAvatar" aria-hidden="true">?</span>
+          </div>
+          <div class="profile-meta">
+            <div class="profile-name" id="profileName">…</div>
+            <div><span class="role-badge" id="profileRole">…</span></div>
+            <div class="profile-email" id="profileEmail"></div>
+          </div>
+        </div>
+        <p class="modal-help">Choose a photo for your profile. PNG, JPG, WebP, AVIF or GIF up to 8 MB. Animated GIFs and moving images loop on their own.</p>
+        <div id="profileError" class="form-error" role="alert" hidden></div>
+        <div id="profileNotice" class="form-ok" role="status" hidden></div>
+        <div class="profile-actions">
+          <button id="profilePickBtn" class="btn btn-primary" type="button">Choose image</button>
+          <input id="profileFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+          <button id="profileRemoveBtn" class="btn btn-ghost" type="button">Remove photo</button>
+        </div>
+        <p class="modal-help" id="profileFileName">No file chosen</p>
+      </div>
+    </div>
+  </div>
+
   <!-- ===================== CHAT TREE PANEL ===================== -->
   <div id="treePanel" class="overlay modal-overlay" hidden></div>
 
@@ -260,7 +291,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.js" integrity="sha384-l7yJnh/cWKcqeTC5adHUdc5b+J4Kb2QTGRSkCQehn1YT5xEFlrgwnXOYuvrtI1F6" crossorigin="anonymous"></script>
   <script src="js/forest.js"></script>
   <script src="js/pdf.js?v=20261218d"></script>
-  <script src="js/app.js?v=20261218d"></script>
+  <script src="js/app.js?v=20261218e"></script>
   <script src="js/workspace.js?v=20261218d"></script>
 </body>
 </html>

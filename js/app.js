@@ -151,6 +151,10 @@
     rendered: {},
     attsByMsg: {},
     signed: {},
+    profiles: {},
+    profileSig: '',
+    avatarSigned: {},
+    profileBusy: false,
     threads: [],
     threadId: null,
     treeOpen: false,
@@ -255,6 +259,10 @@
     state.rendered = {};
     state.attsByMsg = {};
     state.signed = {};
+    state.profiles = {};
+    state.profileSig = '';
+    state.avatarSigned = {};
+    state.profileBusy = false;
     state.pendingFiles = [];
     state.threads = [];
     state.threadId = null;
@@ -274,16 +282,14 @@
     renderMe();
     showView('chat');
     closeMainMenu();
-    loadThreads(true).then(function () { return refreshFeed({ initial: true }); });
+    loadProfiles().then(function () { return loadThreads(true); }).then(function () { return refreshFeed({ initial: true }); });
     startPolling();
   }
 
   function renderMe() {
     var me = state.me;
     if (!me) return;
-    var av = $('meAvatar');
-    av.textContent = initials(me.display_name);
-    av.style.setProperty('--h', roleHue(me.role));
+    paintAvatar($('meAvatar'), me.display_name, me.role, me.avatar_path);
     $('meName').textContent = me.display_name;
     var rb = $('meRole');
     rb.textContent = roleLabel(me.role);
@@ -305,6 +311,8 @@
             return;
           }
           state.me = chk.me;
+          renderMe();
+          loadProfiles();
           refreshThreads().then(function () { refreshFeed({}); });
         });
       } else {
@@ -354,6 +362,90 @@
       if (res.error || !res.data) return;
       res.data.forEach(function (d) {
         if (d && d.path && d.signedUrl) state.signed[d.path] = { url: d.signedUrl, exp: now + CFG.SIGNED_URL_TTL };
+      });
+    }, function () {});
+  }
+
+  // ------------------------------------------------------------------ profiles / avatars
+  function avatarUrlFor(path) {
+    if (!path) return '';
+    var s = state.avatarSigned[path];
+    return s && s.exp - 60 > Math.floor(Date.now() / 1000) ? s.url : '';
+  }
+
+  function ensureAvatarSigned(paths) {
+    var now = Math.floor(Date.now() / 1000);
+    var seen = {};
+    var need = [];
+    paths.forEach(function (p) {
+      if (!p || seen[p]) return;
+      seen[p] = true;
+      var s = state.avatarSigned[p];
+      if (!s || s.exp - 300 < now) need.push(p);
+    });
+    if (!need.length) return Promise.resolve();
+    return sb.storage.from(CFG.BUCKET).createSignedUrls(need, CFG.SIGNED_URL_TTL).then(function (res) {
+      if (res.error || !res.data) return;
+      res.data.forEach(function (d) {
+        if (d && d.path && d.signedUrl) state.avatarSigned[d.path] = { url: d.signedUrl, exp: now + CFG.SIGNED_URL_TTL };
+      });
+    }, function () {});
+  }
+
+  function paintAvatar(el, name, role, path) {
+    if (!el) return;
+    el.style.setProperty('--h', roleHue(role));
+    el.textContent = '';
+    var url = avatarUrlFor(path);
+    if (url) {
+      el.appendChild(h('img', { class: 'avatar-img', src: url, alt: '', decoding: 'async' }));
+    } else {
+      el.textContent = initials(name);
+    }
+  }
+
+  function avatarNode(name, role, path) {
+    var av = h('span', { class: 'avatar', 'aria-hidden': 'true' });
+    paintAvatar(av, name, role, path);
+    return av;
+  }
+
+  function rebuildFeed() {
+    var feed = $('feed');
+    if (!feed) return;
+    var wrap = $('feedWrap');
+    var near = feedIsNearBottom();
+    var prevH = wrap.scrollHeight;
+    var prevTop = wrap.scrollTop;
+    feed.textContent = '';
+    state.messages.forEach(function (m) { feed.appendChild(buildMessageNode(m)); });
+    ensureEmptyState();
+    if (near) scrollToBottom(false);
+    else wrap.scrollTop = prevTop + (wrap.scrollHeight - prevH);
+  }
+
+  function loadProfiles(force) {
+    return sb.rpc('team_profiles').then(function (res) {
+      if (res.error || !res.data) return;
+      var map = {};
+      res.data.forEach(function (p) { map[p.id] = p; });
+      var sig = JSON.stringify(res.data.map(function (p) {
+        return [p.id, p.display_name || '', p.role || '', p.avatar_path || ''];
+      }).sort());
+      var changed = sig !== state.profileSig;
+      state.profiles = map;
+      state.profileSig = sig;
+      return ensureAvatarSigned(res.data.map(function (p) { return p.avatar_path; })).then(function () {
+        if (!changed && !force) return;
+        if (state.me && map[state.me.id]) {
+          state.me.display_name = map[state.me.id].display_name;
+          state.me.role = map[state.me.id].role;
+          state.me.avatar_path = map[state.me.id].avatar_path;
+          renderMe();
+          if (!$('profileModal').hidden) renderProfile();
+        }
+        if (state.messages.length) rebuildFeed();
+        if (!$('adminModal').hidden) loadMembers();
       });
     }, function () {});
   }
@@ -493,8 +585,8 @@
   // ------------------------------------------------------------------ message rendering
   function buildMessageNode(m) {
     var mine = state.me && m.author_id === state.me.id;
-    var av = h('span', { class: 'avatar', text: initials(m.author_name), 'aria-hidden': 'true' });
-    av.style.setProperty('--h', roleHue(m.author_role));
+    var prof = m.author_id && state.profiles[m.author_id];
+    var av = avatarNode(m.author_name, m.author_role, prof && prof.avatar_path);
     var role = isTeamRole(m.author_role) ? m.author_role : 'agent';
 
     var meta = h('div', { class: 'msg-meta' },
@@ -1009,7 +1101,10 @@
         setAdminMsg('adminError', errText(res.error));
         return;
       }
-      renderMembers(res.data || []);
+      var rows = res.data || [];
+      return ensureAvatarSigned(rows.map(function (m) { return m.avatar_path; })).then(function () {
+        renderMembers(rows);
+      });
     }, function (e) {
       list.textContent = '';
       list.appendChild(h('p', { class: 'modal-help', text: 'Could not load members.' }));
@@ -1027,8 +1122,8 @@
     members.forEach(function (m) {
       var isOwner = m.role === 'owner' || String(m.email).toLowerCase() === CFG.OWNER_EMAIL;
       var isSelf = state.me && m.id === state.me.id;
-      var av = h('span', { class: 'avatar avatar-sm', text: initials(m.display_name), 'aria-hidden': 'true' });
-      av.style.setProperty('--h', roleHue(m.role));
+      var av = h('span', { class: 'avatar avatar-sm', 'aria-hidden': 'true' });
+      paintAvatar(av, m.display_name, m.role, m.avatar_path);
       var roleKey = isTeamRole(m.role) ? m.role : 'agent';
 
       var nameRow = h('span', { class: 'member-name' },
@@ -1150,6 +1245,129 @@
     }).then(function () {
       btn.disabled = false;
       btn.textContent = 'Create account';
+    });
+  }
+
+  // ------------------------------------------------------------------ profile modal
+  var AVATAR_MAX = 8 * 1024 * 1024;
+  var AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
+  var AVATAR_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'];
+
+  function setProfileMsg(elId, msg) {
+    var el = $(elId);
+    if (!msg) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function renderProfile() {
+    var me = state.me;
+    if (!me) return;
+    paintAvatar($('profileAvatar'), me.display_name, me.role, me.avatar_path);
+    $('profileName').textContent = me.display_name;
+    var rb = $('profileRole');
+    rb.textContent = roleLabel(me.role);
+    rb.className = 'role-badge role-' + me.role;
+    $('profileEmail').textContent = me.email;
+    $('profilePickBtn').disabled = state.profileBusy;
+    $('profileRemoveBtn').disabled = state.profileBusy || !me.avatar_path;
+  }
+
+  function openProfile() {
+    closeMainMenu();
+    if (!state.me) return;
+    setProfileMsg('profileError', '');
+    setProfileMsg('profileNotice', '');
+    $('profileFileInput').value = '';
+    $('profileFileName').textContent = 'No file chosen';
+    renderProfile();
+    $('profileModal').hidden = false;
+  }
+
+  function handleProfileFile(file) {
+    if (!file || !state.me || state.profileBusy) return;
+    setProfileMsg('profileError', '');
+    setProfileMsg('profileNotice', '');
+    var type = String(file.type || '').toLowerCase();
+    var ext = extOf(file.name);
+    var okType = AVATAR_TYPES.indexOf(type) !== -1 || (!type && AVATAR_EXTS.indexOf(ext) !== -1);
+    if (!okType) {
+      setProfileMsg('profileError', 'Choose a PNG, JPG, WebP, AVIF or GIF image.');
+      return;
+    }
+    if (file.size > AVATAR_MAX) {
+      setProfileMsg('profileError', 'That image is ' + formatBytes(file.size) + '. The limit is 8 MB.');
+      return;
+    }
+    var safeExt = (ext || (type.split('/')[1] || 'png')).replace(/[^a-z0-9]/g, '').slice(0, 5) || 'png';
+    if (safeExt === 'jpeg') safeExt = 'jpg';
+    var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2));
+    var path = state.me.id + '/avatar/' + rand + '.' + safeExt;
+    var oldPath = state.me.avatar_path || null;
+    var mime = type || ('image/' + (safeExt === 'jpg' ? 'jpeg' : safeExt));
+    state.profileBusy = true;
+    renderProfile();
+    $('profileFileName').textContent = 'Uploading ' + file.name + '…';
+    sb.storage.from(CFG.BUCKET).upload(path, file, {
+      contentType: mime,
+      cacheControl: '3600',
+      upsert: false
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      return sb.rpc('team_set_avatar', { p_path: path });
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      return sb.rpc('team_me');
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      var row = Array.isArray(res.data) ? res.data[0] : res.data;
+      if (row) state.me = row;
+      if (oldPath && oldPath !== path) {
+        sb.storage.from(CFG.BUCKET).remove([oldPath]).then(function () {}, function () {});
+      }
+      return loadProfiles(true);
+    }).then(function () {
+      state.profileBusy = false;
+      renderMe();
+      renderProfile();
+      $('profileFileName').textContent = 'Photo updated.';
+      setProfileMsg('profileNotice', 'Your profile photo is saved.');
+    }).catch(function (e) {
+      state.profileBusy = false;
+      renderProfile();
+      $('profileFileName').textContent = 'No file chosen';
+      if (isAccessError(e)) { $('profileModal').hidden = true; forceOut('Your access was turned off. Ask an admin.'); return; }
+      setProfileMsg('profileError', 'Could not save the photo. ' + errText(e));
+    });
+  }
+
+  function removeProfilePhoto() {
+    if (!state.me || !state.me.avatar_path || state.profileBusy) return;
+    var oldPath = state.me.avatar_path;
+    state.profileBusy = true;
+    renderProfile();
+    setProfileMsg('profileError', '');
+    setProfileMsg('profileNotice', '');
+    sb.rpc('team_set_avatar', { p_path: null }).then(function (res) {
+      if (res.error) throw res.error;
+      return sb.rpc('team_me');
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      var row = Array.isArray(res.data) ? res.data[0] : res.data;
+      if (row) state.me = row;
+      sb.storage.from(CFG.BUCKET).remove([oldPath]).then(function () {}, function () {});
+      return loadProfiles(true);
+    }).then(function () {
+      state.profileBusy = false;
+      renderMe();
+      renderProfile();
+      $('profileFileName').textContent = 'No file chosen';
+      setProfileMsg('profileNotice', 'Your profile photo was removed.');
+    }).catch(function (e) {
+      state.profileBusy = false;
+      renderProfile();
+      if (isAccessError(e)) { $('profileModal').hidden = true; forceOut('Your access was turned off. Ask an admin.'); return; }
+      setProfileMsg('profileError', 'Could not remove the photo. ' + errText(e));
     });
   }
 
@@ -1427,6 +1645,7 @@
   function closeAllModals() {
     $('blockModal').hidden = true;
     $('adminModal').hidden = true;
+    $('profileModal').hidden = true;
     $('treePanel').hidden = true;
     state.treeOpen = false;
     closeMainMenu();
@@ -1448,8 +1667,17 @@
     $('signOutBtn').addEventListener('click', function () { signOut(''); showView('landing'); $('loginEmail').value = ''; $('loginPassword').value = ''; });
     $('adminConsoleBtn').addEventListener('click', openAdmin);
     $('menuBtn').addEventListener('click', function (ev) { ev.stopPropagation(); toggleMainMenu(); });
+    $('menuProfile').addEventListener('click', openProfile);
     $('menuWorkspace').addEventListener('click', openWorkspace);
     $('menuTree').addEventListener('click', openTree);
+    $('meChip').addEventListener('click', openProfile);
+    $('profilePickBtn').addEventListener('click', function () { $('profileFileInput').click(); });
+    $('profileFileInput').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      this.value = '';
+      if (f) handleProfileFile(f);
+    });
+    $('profileRemoveBtn').addEventListener('click', removeProfilePhoto);
     $('treeBtn').addEventListener('click', openTree);
     document.addEventListener('click', function (ev) {
       var menu = $('mainMenu');
@@ -1552,7 +1780,7 @@
     document.querySelectorAll('[data-close]').forEach(function (btn) {
       btn.addEventListener('click', function () { $(btn.getAttribute('data-close')).hidden = true; });
     });
-    ['blockModal', 'adminModal'].forEach(function (id) {
+    ['blockModal', 'adminModal', 'profileModal'].forEach(function (id) {
       $(id).addEventListener('mousedown', function (ev) {
         if (ev.target === this) this.hidden = true;
       });
@@ -1563,6 +1791,7 @@
         else if (!$('treePanel').hidden) closeTree();
         else if (!$('mainMenu').hidden) closeMainMenu();
         else if (!$('blockModal').hidden) $('blockModal').hidden = true;
+        else if (!$('profileModal').hidden) $('profileModal').hidden = true;
         else if (!$('adminModal').hidden) $('adminModal').hidden = true;
         else if (state.view === 'login') { showLoginError(''); showView('landing'); }
       }
