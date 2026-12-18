@@ -7,6 +7,32 @@
   var canvas = document.getElementById('leaves');
   var landing = document.getElementById('landing');
 
+  var CHAT_BG = 'linear-gradient(180deg, rgba(5, 18, 12, 0.86), rgba(4, 15, 10, 0.94)), url("__URL__") center 38% / cover no-repeat';
+
+  // ---------- Forest backdrop ----------
+  // The scene is shipped as a small gzip+base64 SVG and unpacked in the browser,
+  // so the page needs fewer bytes than the raw vector file.
+  (function loadForest() {
+    if (!window.fetch || !window.DecompressionStream || !window.Response || !window.URL) return;
+    fetch('assets/forest.svg.gz.b64')
+      .then(function (r) { if (!r.ok) throw new Error('forest'); return r.text(); })
+      .then(function (b64) {
+        var bin = atob(b64.replace(/\s+/g, ''));
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Response(stream).text();
+      })
+      .then(function (svg) {
+        var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        var bg = document.getElementById('sceneBg');
+        if (bg) bg.style.backgroundImage = 'url("' + url + '")';
+        var chatView = document.getElementById('chatView');
+        if (chatView) chatView.style.background = CHAT_BG.replace('__URL__', url);
+      })
+      .catch(function () {});
+  })();
+
   // ---------- Parallax (pointer + tilt) ----------
   if (sceneBg && !reduceMotion) {
     var targetX = 0, targetY = 0, curX = 0, curY = 0, rafId = null;
