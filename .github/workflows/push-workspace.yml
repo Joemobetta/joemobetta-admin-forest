@@ -1,0 +1,49 @@
+name: Push workspace update
+
+on:
+  push:
+    paths:
+      - '.push/GO'
+
+permissions:
+  contents: write
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble files
+        run: |
+          set -euo pipefail
+          declare -A files=(
+            [index.html.part]=index.html
+            [js_pdf.js.part]=js/pdf.js
+            [js_app.js.part]=js/app.js
+            [js_workspace.js.part]=js/workspace.js
+            [css_extras.css.part]=css/extras.css
+            [supabase_migrations_0002_workspace.sql.part]=supabase/migrations/0002_workspace.sql
+            [README.md.part]=README.md
+            [_headers.part]=_headers
+          )
+          declare -A sums=(
+            [index.html.part]=a6f30c18a7e0d29a6fa35194a0f147a542bc6b0cd79649f90c50355aa3ba02e7
+            [js_pdf.js.part]=4cdfa1d0549ed637d490cf5de246b6ee5c01c34fe2d27e1e2498428d0119720a
+            [js_app.js.part]=a74979162e721f238be6f2788a2ed644891c90153d0daff33bc6e1b28e1e99ec
+            [js_workspace.js.part]=e2c852cc01aa96c5af0b812304afe3fa57e1d22582b9a600eed07600b4606273
+            [css_extras.css.part]=0fc739146003d36aa8eb6972d57e426ba7d64754988c7d912d3b6a47a3acfc41
+            [supabase_migrations_0002_workspace.sql.part]=1b28821c592f4c2a9981c0e1ea0207b7e67ebfe9d3ce702662f121e390b49917
+            [README.md.part]=387787110b43e1dffd9f0b70d004a12506f11edb1d93947c4179be21f81fc803
+            [_headers.part]=37c85ddb00e997463329959ef59cc8f32cd1e00ec5535bdd163eff17b3c88e38
+          )
+          for key in "${!files[@]}"; do
+            dest="${files[$key]}"
+            cat .push/"${key}"* | base64 -d | gunzip > "$dest"
+            echo "${sums[$key]}  $dest" | sha256sum -c -
+          done
+          rm -rf .push
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add Team Leader role, chat roots tree, menu and workspace tools"
+          git push
