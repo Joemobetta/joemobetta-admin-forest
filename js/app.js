@@ -78,13 +78,23 @@
   function roleLabel(role) {
     if (role === 'owner') return 'Owner';
     if (role === 'admin') return 'Admin';
+    if (role === 'team_leader') return 'Team Leader';
     return 'Agent';
   }
 
   function roleHue(role) {
     if (role === 'owner') return 42;
     if (role === 'admin') return 148;
+    if (role === 'team_leader') return 268;
     return 202;
+  }
+
+  function isPrivileged(role) {
+    return role === 'owner' || role === 'admin' || role === 'team_leader';
+  }
+
+  function isTeamRole(role) {
+    return role === 'owner' || role === 'admin' || role === 'team_leader' || role === 'agent';
   }
 
   function extOf(name) {
@@ -119,7 +129,7 @@
 
   function isAccessError(err) {
     var m = (err && (err.message || err.error_description || err.msg)) || '';
-    return /Only active team members|Only admins|Only active member/i.test(m) || (err && err.code === '42501');
+    return /Only active team members|Only admins|Only Team Leaders|Only active member/i.test(m) || (err && err.code === '42501');
   }
 
   function toast(msg, type, ms) {
@@ -141,6 +151,9 @@
     rendered: {},
     attsByMsg: {},
     signed: {},
+    threads: [],
+    threadId: null,
+    treeOpen: false,
     pendingFiles: [],
     blockFiles: [],
     sending: false,
@@ -243,19 +256,25 @@
     state.attsByMsg = {};
     state.signed = {};
     state.pendingFiles = [];
+    state.threads = [];
+    state.threadId = null;
+    state.treeOpen = false;
     state.hasMoreOlder = false;
     state.feedStarted = false;
     state.pollTick = 0;
     $('feed').textContent = '';
     $('olderBtn').hidden = true;
     $('jumpBtn').hidden = true;
+    $('threadBar').hidden = true;
+    $('treePanel').hidden = true;
     $('msgInput').value = '';
     $('uploadStatus').hidden = true;
     autoGrow();
     renderPending();
     renderMe();
     showView('chat');
-    refreshFeed({ initial: true });
+    closeMainMenu();
+    loadThreads(true).then(function () { return refreshFeed({ initial: true }); });
     startPolling();
   }
 
@@ -286,10 +305,10 @@
             return;
           }
           state.me = chk.me;
-          refreshFeed({});
+          refreshThreads().then(function () { refreshFeed({}); });
         });
       } else {
-        refreshFeed({});
+        refreshThreads().then(function () { refreshFeed({}); });
       }
     }, CFG.POLL_MS);
   }
@@ -300,10 +319,10 @@
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && state.view === 'chat') refreshFeed({});
+    if (!document.hidden && state.view === 'chat') refreshThreads().then(function () { refreshFeed({}); });
   });
   window.addEventListener('online', function () {
-    if (state.view === 'chat') refreshFeed({});
+    if (state.view === 'chat') refreshThreads().then(function () { refreshFeed({}); });
   });
 
   // ------------------------------------------------------------------ feed
@@ -360,7 +379,7 @@
     if (!state.messages.length) {
       if (!feed.querySelector('.feed-empty')) {
         feed.appendChild(h('div', { class: 'feed-empty' },
-          h('strong', { text: 'No messages yet' }),
+          h('strong', { text: 'No messages in this feed yet' }),
           h('span', { text: 'Say hello, paste a block of text, or share a file. Everything here is private to the team.' })
         ));
       }
@@ -373,15 +392,22 @@
   function refreshFeed(opts) {
     opts = opts || {};
     if (state.syncing || !state.me) return Promise.resolve();
+    var threadId = state.threadId;
+    if (!threadId) {
+      ensureEmptyState();
+      return Promise.resolve();
+    }
     state.syncing = true;
 
     var limit = CFG.FEED_PAGE_SIZE;
     var wasNearBottom = feedIsNearBottom();
     return sb.from('team_messages').select(MSG_COLS)
+      .eq('thread_id', threadId)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(limit)
       .then(function (res) {
+        if (state.threadId !== threadId) return;
         if (res.error) {
           if (isAccessError(res.error)) { forceOut('Your access was turned off. Ask an admin.'); return; }
           if (opts.initial) toast('Could not load messages: ' + errText(res.error), 'error');
@@ -431,7 +457,9 @@
     state.loadingOlder = true;
     $('olderBtn').textContent = 'Loading…';
     var oldest = state.messages[0];
+    var threadId = state.threadId;
     sb.from('team_messages').select(MSG_COLS)
+      .eq('thread_id', threadId)
       .lt('created_at', oldest.created_at)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
@@ -467,7 +495,7 @@
     var mine = state.me && m.author_id === state.me.id;
     var av = h('span', { class: 'avatar', text: initials(m.author_name), 'aria-hidden': 'true' });
     av.style.setProperty('--h', roleHue(m.author_role));
-    var role = m.author_role === 'owner' || m.author_role === 'admin' || m.author_role === 'agent' ? m.author_role : 'agent';
+    var role = isTeamRole(m.author_role) ? m.author_role : 'agent';
 
     var meta = h('div', { class: 'msg-meta' },
       h('span', { class: 'msg-name', text: m.author_name || 'Former member' }),
@@ -743,6 +771,7 @@
 
   function sendMessage() {
     if (state.sending || !state.me) return;
+    if (!state.threadId) { toast('Open a chat feed from the tree first.', 'error'); return; }
     var text = $('msgInput').value;
     var files = state.pendingFiles.slice();
     if (!text.trim() && !files.length) {
@@ -767,7 +796,7 @@
 
     chain.then(function () {
       setUploadStatus(files.length ? 'Posting message…' : 'Sending…');
-      return sb.rpc('team_post_message', { p_body: text, p_attachments: descriptors });
+      return sb.rpc('team_post_message', { p_thread_id: state.threadId, p_body: text, p_attachments: descriptors });
     }).then(function (res) {
       if (res.error) throw res.error;
       $('msgInput').value = '';
@@ -926,7 +955,8 @@
       function next() {
         if (i >= bodies.length) return Promise.resolve();
         btn.textContent = 'Sending ' + (i + 1) + ' of ' + bodies.length + '…';
-        return sb.rpc('team_post_message', { p_body: bodies[i], p_attachments: [] }).then(function (r) {
+        if (!state.threadId) throw new Error('Open a chat feed from the tree first.');
+        return sb.rpc('team_post_message', { p_thread_id: state.threadId, p_body: bodies[i], p_attachments: [] }).then(function (r) {
           if (r.error) throw r.error;
           i++;
           return next();
@@ -999,7 +1029,7 @@
       var isSelf = state.me && m.id === state.me.id;
       var av = h('span', { class: 'avatar avatar-sm', text: initials(m.display_name), 'aria-hidden': 'true' });
       av.style.setProperty('--h', roleHue(m.role));
-      var roleKey = m.role === 'owner' || m.role === 'admin' || m.role === 'agent' ? m.role : 'agent';
+      var roleKey = isTeamRole(m.role) ? m.role : 'agent';
 
       var nameRow = h('span', { class: 'member-name' },
         h('span', { text: m.display_name }),
@@ -1016,13 +1046,9 @@
         }));
       } else {
         var sel = h('select', { class: 'select', 'aria-label': 'Role for ' + m.display_name });
-        if (m.role === 'admin') {
-          sel.appendChild(h('option', { value: 'admin', text: 'Admin', selected: true }));
-          sel.appendChild(h('option', { value: 'agent', text: 'Agent' }));
-        } else {
-          sel.appendChild(h('option', { value: 'agent', text: 'Agent', selected: true }));
-          sel.appendChild(h('option', { value: 'admin', text: 'Admin' }));
-        }
+        ['admin', 'team_leader', 'agent'].forEach(function (r) {
+          sel.appendChild(h('option', { value: r, text: roleLabel(r), selected: r === m.role }));
+        });
         var roleBtn = h('button', { class: 'btn btn-soft btn-sm', type: 'button', text: 'Save role' });
         roleBtn.addEventListener('click', function () {
           if (sel.value === m.role) { setAdminMsg('adminNotice', 'Role for ' + m.display_name + ' is already ' + roleLabel(sel.value) + '.'); return; }
@@ -1103,7 +1129,7 @@
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setAdminMsg('adminError', 'Enter a valid email address.');
     if (password.length < 8) return setAdminMsg('adminError', 'Password must be at least 8 characters.');
     if (password.length > 72) return setAdminMsg('adminError', 'Password must be 72 characters or less.');
-    if (role !== 'agent' && role !== 'admin') return setAdminMsg('adminError', 'Choose agent or admin.');
+    if (role !== 'agent' && role !== 'team_leader' && role !== 'admin') return setAdminMsg('adminError', 'Choose agent, team leader or admin.');
 
     var btn = $('addMemberBtn');
     btn.disabled = true;
@@ -1127,10 +1153,285 @@
     });
   }
 
+  // ------------------------------------------------------------------ menu + workspace hook
+  function closeMainMenu() {
+    var m = $('mainMenu');
+    if (m) m.hidden = true;
+    var b = $('menuBtn');
+    if (b) b.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleMainMenu() {
+    var m = $('mainMenu');
+    if (!m) return;
+    var open = m.hidden;
+    m.hidden = !open;
+    $('menuBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function openWorkspace() {
+    closeMainMenu();
+    $('workspaceModal').hidden = false;
+    if (window.Workspace) window.Workspace.open();
+  }
+
+  // ------------------------------------------------------------------ chat tree (roots and subroots)
+  function currentThread() {
+    return state.threads.filter(function (t) { return t.id === state.threadId; })[0] || null;
+  }
+
+  function resetFeedForThread() {
+    state.messages = [];
+    state.rendered = {};
+    state.attsByMsg = {};
+    state.signed = {};
+    state.loadingOlder = false;
+    state.hasMoreOlder = false;
+    state.feedStarted = false;
+    $('feed').textContent = '';
+    $('olderBtn').hidden = true;
+    $('jumpBtn').hidden = true;
+  }
+
+  function renderThreadBar() {
+    var bar = $('threadBar');
+    if (!bar) return;
+    var t = currentThread();
+    bar.textContent = '';
+    if (!t) { bar.hidden = true; return; }
+    bar.hidden = false;
+    bar.appendChild(h('span', { class: 'thread-bar-title' }, h('span', { class: 'thread-dot' }), t.title));
+    if (t.parent_id) {
+      var parent = state.threads.filter(function (x) { return x.id === t.parent_id; })[0];
+      bar.appendChild(h('span', { class: 'thread-bar-parent', text: 'Subroot of ' + (parent ? parent.title : 'root feed') }));
+    } else {
+      bar.appendChild(h('span', { class: 'thread-bar-parent', text: 'Root chat feed' }));
+    }
+  }
+
+  function loadThreads(initial) {
+    return sb.from('team_threads').select('id,title,parent_id,created_at').order('created_at', { ascending: true }).then(function (res) {
+      if (res.error) {
+        if (initial) toast('Could not load chat feeds: ' + errText(res.error), 'error');
+        return;
+      }
+      state.threads = res.data || [];
+      var exists = state.threadId && state.threads.some(function (t) { return t.id === state.threadId; });
+      if (!exists) {
+        var next = state.threads.filter(function (t) { return !t.parent_id; })[0] || state.threads[0] || null;
+        var changed = (next ? next.id : null) !== state.threadId;
+        state.threadId = next ? next.id : null;
+        if (changed) resetFeedForThread();
+      }
+      renderThreadBar();
+      if (state.treeOpen) renderTree();
+    }, function (e) {
+      if (initial) toast('Could not load chat feeds: ' + errText(e), 'error');
+    });
+  }
+
+  function refreshThreads() {
+    return sb.from('team_threads').select('id,title,parent_id,created_at').order('created_at', { ascending: true }).then(function (res) {
+      if (res.error || !res.data) return;
+      var same = res.data.length === state.threads.length && res.data.every(function (t, i) { return state.threads[i] && state.threads[i].id === t.id && state.threads[i].title === t.title && state.threads[i].parent_id === t.parent_id; });
+      if (same) return;
+      state.threads = res.data;
+      renderThreadBar();
+      if (state.treeOpen) renderTree();
+    }, function () {});
+  }
+
+  function selectThread(id) {
+    state.treeOpen = false;
+    $('treePanel').hidden = true;
+    if (!id) return;
+    if (id === state.threadId) return;
+    state.threadId = id;
+    resetFeedForThread();
+    renderThreadBar();
+    refreshFeed({ initial: true });
+    if (state.view === 'chat' && $('msgInput')) $('msgInput').focus();
+  }
+
+  function closeTree() {
+    state.treeOpen = false;
+    $('treePanel').hidden = true;
+  }
+
+  function openTree() {
+    closeMainMenu();
+    state.treeOpen = true;
+    $('treePanel').hidden = false;
+    if (!state.threads.length) loadThreads(false).then(function () { if (state.treeOpen) renderTree(); });
+    else renderTree();
+  }
+
+  function renderTree() {
+    var panel = $('treePanel');
+    if (!panel || panel.hidden) return;
+    panel.textContent = '';
+    var privileged = isPrivileged(state.me && state.me.role);
+    var roots = state.threads.filter(function (t) { return !t.parent_id; });
+    roots.forEach(function (r) {
+      r._subs = state.threads.filter(function (t) { return t.parent_id === r.id; });
+    });
+    var W = 132, H = 56, gap = 12, colW = W + gap, padX = 34;
+    var totalCols = 0;
+    roots.forEach(function (r) { r._cols = Math.max(1, r._subs.length); totalCols += r._cols; });
+    var anySubs = roots.some(function (r) { return r._subs.length > 0; });
+    var canvasW = Math.max(640, totalCols * colW + padX * 2);
+    var row1Y = 170, row2Y = 306, treeBaseY = 140;
+    var canvasH = (anySubs ? row2Y : row1Y) + H + 48;
+    var cx = canvasW / 2;
+
+    var focusBuilder = null;
+    var builderEl = null;
+    if (privileged) {
+      var titleIn = h('input', { type: 'text', class: 'ws-input', placeholder: 'Name of the new chat feed', maxlength: '80', 'aria-label': 'New chat feed name' });
+      var parentSel = h('select', { class: 'ws-input', 'aria-label': 'New feed type' });
+      parentSel.appendChild(h('option', { value: '', text: 'New root chat feed' }));
+      roots.forEach(function (r) { parentSel.appendChild(h('option', { value: r.id, text: 'Subroot of: ' + r.title })); });
+      var addBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', text: 'Add to tree' });
+      function submitThread() {
+        var title = titleIn.value.trim();
+        if (!title) { toast('Enter a name for the new chat feed.', 'error'); titleIn.focus(); return; }
+        if (title.length > 80) { toast('Keep the name at 80 characters or less.', 'error'); return; }
+        addBtn.disabled = true;
+        addBtn.textContent = 'Adding…';
+        var parentId = parentSel.value || null;
+        sb.rpc('team_create_thread', { p_title: title, p_parent_id: parentId }).then(function (res) {
+          addBtn.disabled = false;
+          addBtn.textContent = 'Add to tree';
+          if (res.error) {
+            if (isAccessError(res.error)) { toast('Only Team Leaders and Admins can change the chat tree.', 'error'); return; }
+            toast('Could not add the chat feed: ' + errText(res.error), 'error');
+            return;
+          }
+          var newId = res.data;
+          toast((parentId ? 'Subroot' : 'Root chat feed') + ' "' + title + '" added.', 'ok');
+          return loadThreads(false).then(function () {
+            if (newId) selectThread(newId);
+            else renderTree();
+          });
+        }, function (e) {
+          addBtn.disabled = false;
+          addBtn.textContent = 'Add to tree';
+          toast('Could not add the chat feed: ' + errText(e), 'error');
+        });
+      }
+      addBtn.addEventListener('click', submitThread);
+      titleIn.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); submitThread(); }
+      });
+      builderEl = h('div', { class: 'tree-builder' }, titleIn, parentSel, addBtn);
+      focusBuilder = function (parentId) {
+        if (parentId) parentSel.value = parentId;
+        titleIn.focus();
+      };
+    }
+
+    var body;
+    if (!roots.length) {
+      body = h('div', { class: 'tree-empty', text: privileged ? 'No chat feeds yet. Use the bar above to add the first root chat feed.' : 'No chat feeds yet.' });
+    } else {
+      var svgNS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('class', 'tree-lines');
+      svg.setAttribute('width', canvasW);
+      svg.setAttribute('height', canvasH);
+      svg.setAttribute('viewBox', '0 0 ' + canvasW + ' ' + canvasH);
+      function addPath(d, major) {
+        var p = document.createElementNS(svgNS, 'path');
+        p.setAttribute('d', d);
+        if (major) p.setAttribute('class', 'major');
+        svg.appendChild(p);
+      }
+      var bubbles = [];
+      var col = 0;
+      roots.forEach(function (r) {
+        var k = r._cols;
+        var start = col;
+        col += k;
+        var rc = padX + (start + k / 2) * colW;
+        r._cx = rc;
+        r._sx = [];
+        r._subs.forEach(function (s, j) {
+          var sc = padX + (start + j + 0.5) * colW;
+          r._sx.push(sc);
+          addPath('M ' + rc.toFixed(1) + ' ' + (row1Y + H) + ' C ' + rc.toFixed(1) + ' ' + (row1Y + H + 30) + ', ' + sc.toFixed(1) + ' ' + (row2Y - 36) + ', ' + sc.toFixed(1) + ' ' + (row2Y - 3), false);
+          bubbles.push({ t: s, x: sc - W / 2, y: row2Y, sub: true });
+        });
+        addPath('M ' + cx.toFixed(1) + ' ' + treeBaseY + ' C ' + cx.toFixed(1) + ' ' + (treeBaseY + 30) + ', ' + rc.toFixed(1) + ' ' + (row1Y - 42) + ', ' + rc.toFixed(1) + ' ' + (row1Y - 3), true);
+        bubbles.push({ t: r, x: rc - W / 2, y: row1Y, sub: false });
+      });
+      var canvas = h('div', { class: 'tree-canvas' });
+      canvas.style.width = canvasW + 'px';
+      canvas.style.height = canvasH + 'px';
+      canvas.appendChild(svg);
+
+      var emblem = h('div', { class: 'tree-emblem' + (privileged ? ' clickable' : ''), title: privileged ? 'Click to name a new chat feed' : '' });
+      emblem.innerHTML = '<svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><path d="M32 4 18 22h7L14 38h12v10h-6v5h24v-5h-6V38h12l-11-16h7z" fill="currentColor"/></svg><span>Chat roots</span>';
+      if (privileged && focusBuilder) emblem.addEventListener('click', function () { focusBuilder(null); });
+      canvas.appendChild(emblem);
+
+      bubbles.forEach(function (b) {
+        var t = b.t;
+        var btn = h('button', {
+          class: 'tree-bubble ' + (b.sub ? 'subroot' : 'root') + (t.id === state.threadId ? ' active' : ''),
+          type: 'button',
+          title: (b.sub ? 'Subroot: ' : 'Chat feed: ') + t.title,
+          onclick: function () { selectThread(t.id); }
+        },
+          h('span', { class: 'bubble-kind', text: b.sub ? 'Subroot' : 'Chat feed' }),
+          h('span', { class: 'bubble-title', text: t.title })
+        );
+        btn.style.left = b.x + 'px';
+        btn.style.top = b.y + 'px';
+        btn.style.width = W + 'px';
+        btn.style.height = H + 'px';
+        if (privileged && !b.sub && focusBuilder) {
+          var addSub = h('button', { class: 'bubble-subadd', type: 'button', title: 'Add a subroot under ' + t.title, text: '＋ subroot' });
+          addSub.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            focusBuilder(t.id);
+          });
+          btn.appendChild(addSub);
+        }
+        canvas.appendChild(btn);
+      });
+
+      body = h('div', { class: 'tree-scroll' }, canvas);
+    }
+
+    var note = roots.length
+      ? h('p', { class: 'tree-priv-note', text: privileged ? 'Click the tree or a root bubble to add a new root feed or subroot. Click any bubble to open that chat feed.' : 'Click a bubble to open that chat feed. Only Team Leaders and Admins can add roots or subroots.' })
+      : null;
+
+    var win = h('div', { class: 'tree-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'treeTitle' },
+      h('div', { class: 'tree-head' },
+        h('div', null,
+          h('h2', { id: 'treeTitle', text: 'Chat roots' }),
+          h('p', { text: 'Each bubble is a chat feed. Roots hang from the tree; subroots branch off from a root feed.' })
+        ),
+        h('button', { class: 'icon-btn modal-close', type: 'button', 'aria-label': 'Close chat roots', text: '✕', onclick: closeTree })
+      ),
+      builderEl,
+      note,
+      body
+    );
+    panel.appendChild(win);
+    panel.onmousedown = function (ev) { if (ev.target === panel) closeTree(); };
+  }
+
   // ------------------------------------------------------------------ modals
   function closeAllModals() {
     $('blockModal').hidden = true;
     $('adminModal').hidden = true;
+    $('treePanel').hidden = true;
+    state.treeOpen = false;
+    closeMainMenu();
+    if (window.Workspace && window.Workspace.isOpen()) window.Workspace.close();
+    else if ($('workspaceModal')) $('workspaceModal').hidden = true;
   }
 
   // ------------------------------------------------------------------ wiring
@@ -1146,6 +1447,16 @@
     $('loginForm').addEventListener('submit', handleLoginSubmit);
     $('signOutBtn').addEventListener('click', function () { signOut(''); showView('landing'); $('loginEmail').value = ''; $('loginPassword').value = ''; });
     $('adminConsoleBtn').addEventListener('click', openAdmin);
+    $('menuBtn').addEventListener('click', function (ev) { ev.stopPropagation(); toggleMainMenu(); });
+    $('menuWorkspace').addEventListener('click', openWorkspace);
+    $('menuTree').addEventListener('click', openTree);
+    $('treeBtn').addEventListener('click', openTree);
+    document.addEventListener('click', function (ev) {
+      var menu = $('mainMenu');
+      if (!menu || menu.hidden) return;
+      if (ev.target.closest && ev.target.closest('.menu-wrap')) return;
+      closeMainMenu();
+    });
     $('olderBtn').addEventListener('click', loadOlder);
     $('jumpBtn').addEventListener('click', function () {
       scrollToBottom(true);
@@ -1248,12 +1559,22 @@
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
-        if (!$('blockModal').hidden) $('blockModal').hidden = true;
+        if (window.Workspace && window.Workspace.isOpen()) window.Workspace.close();
+        else if (!$('treePanel').hidden) closeTree();
+        else if (!$('mainMenu').hidden) closeMainMenu();
+        else if (!$('blockModal').hidden) $('blockModal').hidden = true;
         else if (!$('adminModal').hidden) $('adminModal').hidden = true;
         else if (state.view === 'login') { showLoginError(''); showView('landing'); }
       }
     });
   }
+
+  window.TeamApp = {
+    sb: sb,
+    getMe: function () { return state.me; },
+    toast: toast,
+    openWorkspace: openWorkspace
+  };
 
   // ------------------------------------------------------------------ boot
   function boot() {

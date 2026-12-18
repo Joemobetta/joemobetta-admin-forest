@@ -4,6 +4,8 @@ A standalone static site for Joseph Goree / Joegetta MoBetta LLC (Gladstone, MO)
 
 - **Landing page:** a full-screen forest scene with parallax, drifting mist, light rays and falling leaves. The big **Admin** button in the middle opens the team sign in.
 - **Private team chat:** plain HTML/CSS/JS in the browser. Supabase Auth handles logins, Supabase Postgres (with Row Level Security) handles messages and members, and a private Supabase Storage bucket handles file uploads.
+- **Chat roots:** a tree symbol at the top of the chat opens a web diagram where each bubble is a chat feed. Roots are chat feeds; subroots branch off a root. The **Team Leader**, Admin and Owner roles can add roots and subroots.
+- **Workspace:** the three-line menu at the top left opens the menu. **Workspace** holds the customer database, estimates and invoices with a live preview, an expense tracker with receipt scanning, and a mileage tracker. Estimates, invoices, expense logs and mileage logs download as PDF files.
 - **No build step.** Upload the folder to Cloudflare Pages as-is. There is no server and no secret key in the browser.
 
 The site lives side by side with the older admin chat in the same Supabase project:
@@ -17,15 +19,19 @@ The site lives side by side with the older admin chat in the same Supabase proje
 ## Files
 
 ```
-index.html                      landing page, login, chat, paste-block modal, admin console
+index.html                      landing page, login, chat, paste-block modal, admin console, menu, tree panel, workspace container
 css/styles.css                  forest theme, chat layout, mobile rules
+css/extras.css                  menu, chat tree, workspace, document preview and print-like paper styles
 js/config.js                    public Supabase URL + anon key + limits
 js/forest.js                    forest photo backdrop, parallax and drifting-leaf canvas
-js/app.js                       auth, feed, uploads, paste block, admin console
+js/pdf.js                       small PDF writer (text, lines, tables) with no library
+js/app.js                       auth, feeds, chat tree, menu, uploads, paste block, admin console
+js/workspace.js                 customers, estimates and invoices, expenses with receipt scan, mileage
 assets/forest.webp               forest photo (1200px WebP, 60 KB)
 _headers                        Cloudflare Pages headers (noindex, CSP, security)
 robots.txt                      Disallow all
 supabase/migrations/0001_team_chat.sql   tables, RPCs, RLS policies, bucket
+supabase/migrations/0002_workspace.sql   Team Leader role, chat tree, workspace tables and policies
 ```
 
 The forest backdrop is a real forest photo (sun rays through tall trunks, ferns and moss), resized to 1200px wide and saved as a WebP image of 60,432 bytes (about 60 KB) at quality 48. It is stored as a normal image file, `assets/forest.webp`. `js/forest.js` points the landing page and the chat view at that file. The mist bands, light rays and falling-leaf canvas are separate layers that sit on top of the photo. If the photo cannot load, the dark green gradient stays visible.
@@ -47,6 +53,27 @@ What it creates:
 
 The owner row for `joseph@joemobetta.com` (role `owner`) is seeded by the migration. The owner can never be disabled, demoted or removed.
 
+The second migration, `supabase/migrations/0002_workspace.sql`, is **also already applied** to this project. It adds:
+
+- role `team_leader` (`team_members.role` now allows `owner`, `admin`, `team_leader`, `agent`), helper `team_is_leader()`
+- `team_threads` (chat feeds: `title`, optional `parent_id` for subroots) and `team_messages.thread_id`; existing messages were moved into the root feed **Team chat**
+- RPCs `team_create_thread(p_title, p_parent_id)` (Team Leader, Admin, Owner only) and `team_post_message(p_thread_id, p_body, p_attachments)`
+- workspace tables `team_customers`, `team_documents`, `team_expenses`, `team_mileage`, readable and writable by every active team member
+- RLS policies and grants for all new tables; `anon` has no access
+
+To apply it to a fresh project, run the file in **SQL Editor → New query**. It is safe to run again.
+
+## Roles
+
+| Role | Chat + files | Chat tree (add roots and subroots) | Workspace tools | Team console (manage members) |
+| --- | --- | --- | --- | --- |
+| Owner | yes | yes | yes | yes (protected account) |
+| Admin | yes | yes | yes | yes |
+| Team Leader | yes | yes | yes | no |
+| Agent | yes | no (can open any feed) | yes | no |
+
+To make someone a Team Leader, open **Team** (owner/admin), pick the role in the member row, or choose *Team Leader* when creating an account. Changing a role takes effect the next time the member's access is checked (within a few seconds) and the database rejects tree changes from non-privileged sessions.
+
 ## Configuration
 
 `js/config.js` holds the public client settings:
@@ -60,6 +87,8 @@ POLL_MS: 4000
 ```
 
 The anon key is safe to ship in a browser: RLS limits what it can do. **Never** put the `service_role` / `sb_secret_...` key in this repo or in `config.js`.
+
+The `Content-Security-Policy` in `_headers` allows `https://cdn.jsdelivr.net` for the receipt OCR script and worker, and `https://tessdata.projectnaptha.com` for the OCR language data. If you deploy with a policy that blocks those hosts, the rest of the site still works; receipt scanning shows a clear message and you can enter expense details by hand.
 
 Optional hardening in the Supabase dashboard: **Authentication → Sign In / Providers → Email** → turn off *Allow new users to sign up*. The app has no sign-up form and accounts can only be created by an admin from inside the chat, so this is a second lock on the same door.
 
@@ -75,11 +104,24 @@ There is no public sign-up. Anyone who signs in without a row in `team_members`,
 
 ## Using the chat
 
-- **Messages:** chronological feed, newest at the bottom, auto-scroll, 4-second refresh, plus refresh on tab focus.
+- **Menu:** the three-line symbol at the top left opens the menu. Choose **Workspace** to open the workspace window, or **Chat roots** to open the tree.
+- **Chat roots (tree):** each bubble is a chat feed. Click a bubble to open that feed; the bar under the header shows the feed name and, for a subroot, its parent root feed. **Team Leaders, Admins and Owners** see a builder bar: type a name, choose *New root chat feed* or *Subroot of: <root>*, and press **Add to tree**. They can also click a root bubble's *＋ subroot* button to pre-select that parent. A new feed opens as soon as it is added. Every feed has its own messages, attachments and history.
+- **Messages:** chronological feed per chat feed, newest at the bottom, auto-scroll, 4-second refresh, plus refresh on tab focus.
 - **Code blocks:** write fenced code with three backticks (` ```js … ``` `). Each block gets a **Copy** button.
 - **Attach files:** paperclip button (multi-select), drag and drop onto the chat, or paste a file from the clipboard. Up to 20 files per message, 25 MB per file. Images show a preview and open in a new tab; every other file shows type, size and a **Download** button. Files over 25 MB are rejected with a clear message.
 - **Paste block:** paste many lines or pick `.txt/.md/.json/.js/...` files. Options: format as a code block, choose a language, split pasted text at lines that are only `---`. Long blocks are split into 12,000-character messages. Pick several files and each file becomes its own message.
-- **Team console (owner + admins):** list members, create agent/admin accounts (name, email, 8–72 character password, with a password generator), change role, disable/enable, remove. Agents cannot open the console, and the database rejects admin calls from agent sessions.
+- **Team console (owner + admins):** list members, create agent/team leader/admin accounts (name, email, 8–72 character password, with a password generator), change role, disable/enable, remove. Agents and Team Leaders cannot open the console, and the database rejects admin calls from their sessions.
+
+## Using the workspace
+
+Open the menu and choose **Workspace**. The window has four tabs:
+
+- **Customers:** customer database with name, company, email, phone, address, city, state, ZIP and notes. Team Leaders, Admins, Owners and Agents can add, edit and delete customers; the list shows all saved contacts.
+- **Estimates & Invoices:** create an estimate or invoice and edit it next to a live white-paper preview. Fields: type, status, number, currency, issue and due dates, your business details (with an uploaded logo), Bill To (pick a saved customer to fill it in), unlimited line items with description, quantity and rate, discount %, tax label and rate %, shipping, amount paid, notes, terms and payment details. Totals (subtotal, discount, tax, total, balance due) update as you type. Saved estimate rows have **Convert to invoice**. **Download PDF** builds a PDF of the document.
+- **Expenses:** upload a receipt image (or PDF). Images are scanned in the browser with **Tesseract.js** (loaded from jsDelivr; text data from tessdata.projectnaptha.com) to find the vendor, date, total and tax, then the expense is posted automatically to the log with the receipt attached. The scan text is shown under each scanned item and the fields stay editable. If a scan fails, the message explains it and you can type the details and press **Save expense**. You can also add expenses by hand, edit or delete them, view the receipt, and **Download expense log (PDF)**. Receipts are stored in the private `team-chat` bucket.
+- **Mileage:** log business trips with date, vehicle, start and end locations, purpose, start and end odometer, total miles, rate per mile and notes. Miles fill in from the odometer readings when both are entered, and the deduction is calculated as miles × rate. Add, edit or delete trips, see total miles and total deduction, and **Download mileage log (PDF)**.
+
+PDF files are generated in the browser by `js/pdf.js` with no external library and no server. Amounts use the currency picked on the document. All workspace tables are shared by the active team through RLS; only active members can read or change them.
 
 ## Deploy on Cloudflare Pages
 
