@@ -10,32 +10,12 @@
   var CHAT_BG = 'linear-gradient(180deg, rgba(5, 18, 12, 0.86), rgba(4, 15, 10, 0.94)), url("__URL__") center 38% / cover no-repeat';
 
   // ---------- Forest backdrop ----------
-  // The photo is a compact WebP image, stored in the repo as nine base64 text
-  // parts (so it can be shipped with plain static files). The parts are joined
-  // and decoded here, then used as the backdrop for landing and chat views.
-  var FOREST_PARTS = [
-    'assets/forest.webp.part00', 'assets/forest.webp.part01', 'assets/forest.webp.part02',
-    'assets/forest.webp.part03', 'assets/forest.webp.part04', 'assets/forest.webp.part05',
-    'assets/forest.webp.part06', 'assets/forest.webp.part07', 'assets/forest.webp.part08'
-  ];
-
-  (function loadForest() {
-    if (!window.fetch || !window.atob || !window.Blob || !window.URL) return;
-    Promise.all(FOREST_PARTS.map(function (p) {
-      return fetch(p).then(function (r) { if (!r.ok) throw new Error('forest'); return r.text(); });
-    }))
-      .then(function (texts) {
-        var bin = atob(texts.join('').replace(/\s+/g, ''));
-        var bytes = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        var url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
-        var bg = document.getElementById('sceneBg');
-        if (bg) bg.style.backgroundImage = 'url("' + url + '")';
-        var chatView = document.getElementById('chatView');
-        if (chatView) chatView.style.background = CHAT_BG.replace('__URL__', url);
-      })
-      .catch(function () {});
-  })();
+  // The photo is a normal WebP file in assets/. Use it as the backdrop for the
+  // landing page and the chat view. The CSS gradient stays if the file fails.
+  var FOREST_URL = 'assets/forest.webp';
+  if (sceneBg) sceneBg.style.backgroundImage = 'url("' + FOREST_URL + '")';
+  var chatView = document.getElementById('chatView');
+  if (chatView) chatView.style.background = CHAT_BG.replace('__URL__', FOREST_URL);
 
   // ---------- Parallax (pointer + tilt) ----------
   if (sceneBg && !reduceMotion) {
