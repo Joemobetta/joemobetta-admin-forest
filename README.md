@@ -20,15 +20,15 @@ The site lives side by side with the older admin chat in the same Supabase proje
 index.html                      landing page, login, chat, paste-block modal, admin console
 css/styles.css                  forest theme, chat layout, mobile rules
 js/config.js                    public Supabase URL + anon key + limits
-js/forest.js                    forest photo loader, parallax and drifting-leaf canvas
+js/forest.js                    forest photo backdrop, parallax and drifting-leaf canvas
 js/app.js                       auth, feed, uploads, paste block, admin console
-assets/forest.webp.part00..08   forest photo (1200px WebP, 60 KB), stored as base64 text parts
+assets/forest.webp               forest photo (1200px WebP, 60 KB)
 _headers                        Cloudflare Pages headers (noindex, CSP, security)
 robots.txt                      Disallow all
 supabase/migrations/0001_team_chat.sql   tables, RPCs, RLS policies, bucket
 ```
 
-The forest backdrop is a real forest photo (sun rays through tall trunks, ferns and moss), resized to 1200px wide and saved as a WebP image of 60,432 bytes (about 60 KB) at quality 48. The repo stores it as nine base64 text parts (`assets/forest.webp.part00` to `part08`, 80,576 characters in total). `js/forest.js` fetches the parts, joins them, decodes the image and uses it as the backdrop for the landing page and the chat view. The mist bands, light rays and falling-leaf canvas are separate layers that sit on top of the photo. If the photo cannot load, the dark green gradient stays visible.
+The forest backdrop is a real forest photo (sun rays through tall trunks, ferns and moss), resized to 1200px wide and saved as a WebP image of 60,432 bytes (about 60 KB) at quality 48. It is stored as a normal image file, `assets/forest.webp`. `js/forest.js` points the landing page and the chat view at that file. The mist bands, light rays and falling-leaf canvas are separate layers that sit on top of the photo. If the photo cannot load, the dark green gradient stays visible.
 
 ## Supabase
 
