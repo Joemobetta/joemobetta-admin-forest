@@ -82,7 +82,7 @@ button { cursor: pointer; }
 .scene-bg {
   position: absolute;
   inset: -4%;
-  background-image: url("../assets/forest.jpg");
+  background-image: url("../assets/forest.webp");
   background-size: cover;
   background-position: center 42%;
   transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(1.06);
@@ -498,7 +498,7 @@ button { cursor: pointer; }
   flex-direction: column;
   background:
     linear-gradient(180deg, rgba(5, 18, 12, 0.86), rgba(4, 15, 10, 0.94)),
-    url("../assets/forest.jpg") center 38% / cover no-repeat;
+    url("../assets/forest.webp") center 38% / cover no-repeat;
 }
 
 .chat-header {
