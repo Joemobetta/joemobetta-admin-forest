@@ -1,0 +1,1278 @@
+/* Joegetta MoBetta — team chat client (Supabase Auth + RLS + Storage) */
+(function () {
+  'use strict';
+
+  var CFG = window.TEAM_CONFIG;
+  if (!CFG || !window.supabase) {
+    document.body.textContent = 'Configuration error: the Supabase client did not load.';
+    return;
+  }
+
+  var sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+  });
+
+  var MAX_BYTES = CFG.MAX_FILE_BYTES;
+
+  // ------------------------------------------------------------------ helpers
+  function $(id) { return document.getElementById(id); }
+
+  function h(tag, attrs) {
+    var el = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        var v = attrs[k];
+        if (v == null || v === false) return;
+        if (k === 'class') el.className = v;
+        else if (k === 'text') el.textContent = v;
+        else if (k === 'html') el.innerHTML = v; // only for trusted inline SVG constants
+        else if (k.indexOf('on') === 0 && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (k === 'dataset') Object.keys(v).forEach(function (d) { el.dataset[d] = v[d]; });
+        else el.setAttribute(k, v === true ? '' : v);
+      });
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var kid = arguments[i];
+      if (kid == null || kid === false) continue;
+      if (Array.isArray(kid)) {
+        kid.forEach(function (k2) { if (k2 != null) el.append(k2.nodeType ? k2 : document.createTextNode(String(k2))); });
+      } else {
+        el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+      }
+    }
+    return el;
+  }
+
+  function formatBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(n < 10485760 ? 2 : 1) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function formatWhen(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    var sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return time;
+    var opts = { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    return d.toLocaleDateString([], opts) + ', ' + time;
+  }
+
+  function fullWhen(iso) {
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? '' : d.toLocaleString();
+  }
+
+  function initials(name) {
+    var parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function roleLabel(role) {
+    if (role === 'owner') return 'Owner';
+    if (role === 'admin') return 'Admin';
+    return 'Agent';
+  }
+
+  function roleHue(role) {
+    if (role === 'owner') return 42;
+    if (role === 'admin') return 148;
+    return 202;
+  }
+
+  function extOf(name) {
+    var m = String(name || '').match(/\.([A-Za-z0-9]{1,10})$/);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function prettyMime(mime, name) {
+    mime = String(mime || '').toLowerCase();
+    if (mime && mime !== 'application/octet-stream') {
+      var sub = mime.split('/')[1] || mime;
+      sub = sub.replace(/^x-/, '').replace(/[.+-].*$/, '');
+      var map = { javascript: 'JS', 'ecmascript': 'JS', plain: 'TEXT', markdown: 'MD', 'ms-excel': 'XLS', 'spreadsheetml.sheet': 'XLSX', 'msword': 'DOC', 'wordprocessingml.document': 'DOCX', 'pdf': 'PDF', zip: 'ZIP', gzip: 'GZ', 'mp4': 'MP4', 'mpeg': 'MP3', 'octet-stream': 'FILE' };
+      return (map[sub] || sub || 'FILE').toUpperCase().slice(0, 6);
+    }
+    var ext = extOf(name);
+    return (ext || 'FILE').toUpperCase().slice(0, 6);
+  }
+
+  function isImage(att) {
+    return /^image\//i.test(att.mime_type || '') && !/svg/i.test(att.mime_type || '');
+  }
+
+  function errText(err) {
+    if (!err) return 'Something went wrong. Try again.';
+    var m = err.message || err.error_description || err.msg || String(err);
+    if (m === 'Failed to fetch' || m === 'Load failed' || m === 'NetworkError when attempting to fetch resource.') {
+      return 'Network problem. Check your connection and try again.';
+    }
+    return m;
+  }
+
+  function isAccessError(err) {
+    var m = (err && (err.message || err.error_description || err.msg)) || '';
+    return /Only active team members|Only admins|Only active member/i.test(m) || (err && err.code === '42501');
+  }
+
+  function toast(msg, type, ms) {
+    var box = $('toasts');
+    var t = h('div', { class: 'toast' + (type === 'error' ? ' toast-error' : type === 'ok' ? ' toast-ok' : ''), text: msg });
+    box.appendChild(t);
+    setTimeout(function () {
+      t.style.transition = 'opacity .25s ease';
+      t.style.opacity = '0';
+      setTimeout(function () { t.remove(); }, 260);
+    }, ms || (type === 'error' ? 6000 : 3800));
+  }
+
+  // ------------------------------------------------------------------ state
+  var state = {
+    view: 'landing',
+    me: null,
+    messages: [],
+    rendered: {},
+    attsByMsg: {},
+    signed: {},
+    pendingFiles: [],
+    blockFiles: [],
+    sending: false,
+    syncing: false,
+    pollTimer: null,
+    pollTick: 0,
+    loadingOlder: false,
+    hasMoreOlder: false,
+    feedStarted: false
+  };
+
+  // ------------------------------------------------------------------ views
+  function showView(name) {
+    state.view = name;
+    $('landing').hidden = name === 'chat';
+    $('loginView').hidden = name !== 'login';
+    $('chatView').hidden = name !== 'chat';
+    if (window.ForestScene) window.ForestScene.setActive(name !== 'chat');
+    if (name === 'login') {
+      setTimeout(function () { $('loginEmail').focus(); }, 60);
+    }
+  }
+
+  function showLoginError(msg) {
+    var box = $('loginError');
+    if (!msg) { box.hidden = true; box.textContent = ''; return; }
+    box.textContent = msg;
+    box.hidden = false;
+  }
+
+  // ------------------------------------------------------------------ auth
+  function checkMember() {
+    return sb.rpc('team_me').then(function (res) {
+      if (res.error) return { ok: false, message: errText(res.error) };
+      var row = Array.isArray(res.data) ? res.data[0] : res.data;
+      if (!row) return { ok: false, message: 'This account is not allowed in the team chat. Ask an admin to add you.' };
+      if (!row.is_active) return { ok: false, message: 'This account has been turned off. Ask an admin to turn it back on.' };
+      return { ok: true, me: row };
+    }, function (e) {
+      return { ok: false, message: errText(e) };
+    });
+  }
+
+  function handleLoginSubmit(ev) {
+    ev.preventDefault();
+    var email = $('loginEmail').value.trim().toLowerCase();
+    var password = $('loginPassword').value;
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showLoginError('Enter a valid email address.');
+    if (!password) return showLoginError('Enter your password.');
+    showLoginError('');
+    var btn = $('loginSubmit');
+    btn.disabled = true;
+    btn.textContent = 'Signing in…';
+    sb.auth.signInWithPassword({ email: email, password: password }).then(function (res) {
+      if (res.error) {
+        var m = res.error.message || 'Sign in failed.';
+        if (/Invalid login credentials/i.test(m)) m = 'Wrong email or password. Check both and try again.';
+        else if (/Email not confirmed/i.test(m)) m = 'This login is not confirmed yet. Ask an admin.';
+        throw new Error(m);
+      }
+      return checkMember().then(function (chk) {
+        if (!chk.ok) {
+          return sb.auth.signOut().then(function () { throw new Error(chk.message); });
+        }
+        $('loginPassword').value = '';
+        return enterChat(chk.me);
+      });
+    }).catch(function (e) {
+      showView('login');
+      showLoginError(errText(e));
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Sign in';
+    });
+  }
+
+  function signOut(notice) {
+    stopPolling();
+    state.me = null;
+    state.pollTimer = null;
+    sb.auth.signOut().catch(function () {});
+    showLoginError('');
+    showView('login');
+    if (notice) showLoginError(notice);
+    else { $('loginEmail').value = ''; $('loginPassword').value = ''; }
+    closeAllModals();
+  }
+
+  function forceOut(message) {
+    if (state.view !== 'chat') return;
+    toast(message, 'error', 7000);
+    signOut(message);
+  }
+
+  // ------------------------------------------------------------------ chat entry / polling
+  function enterChat(me) {
+    state.me = me;
+    state.messages = [];
+    state.rendered = {};
+    state.attsByMsg = {};
+    state.signed = {};
+    state.pendingFiles = [];
+    state.hasMoreOlder = false;
+    state.feedStarted = false;
+    state.pollTick = 0;
+    $('feed').textContent = '';
+    $('olderBtn').hidden = true;
+    $('jumpBtn').hidden = true;
+    $('msgInput').value = '';
+    $('uploadStatus').hidden = true;
+    autoGrow();
+    renderPending();
+    renderMe();
+    showView('chat');
+    refreshFeed({ initial: true });
+    startPolling();
+  }
+
+  function renderMe() {
+    var me = state.me;
+    if (!me) return;
+    var av = $('meAvatar');
+    av.textContent = initials(me.display_name);
+    av.style.setProperty('--h', roleHue(me.role));
+    $('meName').textContent = me.display_name;
+    var rb = $('meRole');
+    rb.textContent = roleLabel(me.role);
+    rb.className = 'role-badge role-' + me.role;
+    $('meChip').title = me.email + ' · ' + roleLabel(me.role);
+    $('adminConsoleBtn').hidden = !(me.role === 'owner' || me.role === 'admin');
+  }
+
+  function startPolling() {
+    stopPolling();
+    state.pollTimer = setInterval(function () {
+      if (document.hidden || state.view !== 'chat') return;
+      state.pollTick++;
+      if (state.pollTick % 3 === 0) {
+        // Make sure access was not removed while the chat is open.
+        checkMember().then(function (chk) {
+          if (!chk.ok) {
+            forceOut(chk.ok === false && chk.message ? chk.message : 'Your access was removed.');
+            return;
+          }
+          state.me = chk.me;
+          refreshFeed({});
+        });
+      } else {
+        refreshFeed({});
+      }
+    }, CFG.POLL_MS);
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.view === 'chat') refreshFeed({});
+  });
+  window.addEventListener('online', function () {
+    if (state.view === 'chat') refreshFeed({});
+  });
+
+  // ------------------------------------------------------------------ feed
+  var MSG_COLS = 'id,author_id,author_name,author_role,body,created_at';
+  var ATT_COLS = 'id,message_id,file_name,mime_type,size_bytes,storage_path,created_at';
+
+  function feedIsNearBottom() {
+    var wrap = $('feedWrap');
+    return wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 120;
+  }
+
+  function scrollToBottom(smooth) {
+    var wrap = $('feedWrap');
+    wrap.scrollTo({ top: wrap.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  function ensureSigned(paths) {
+    var now = Math.floor(Date.now() / 1000);
+    var seen = {};
+    var need = [];
+    paths.forEach(function (p) {
+      if (!p || seen[p]) return;
+      seen[p] = true;
+      var s = state.signed[p];
+      if (!s || s.exp - 300 < now) need.push(p);
+    });
+    if (!need.length) return Promise.resolve();
+    return sb.storage.from(CFG.BUCKET).createSignedUrls(need, CFG.SIGNED_URL_TTL).then(function (res) {
+      if (res.error || !res.data) return;
+      res.data.forEach(function (d) {
+        if (d && d.path && d.signedUrl) state.signed[d.path] = { url: d.signedUrl, exp: now + CFG.SIGNED_URL_TTL };
+      });
+    }, function () {});
+  }
+
+  function groupAttachments(rows) {
+    (rows || []).forEach(function (a) {
+      if (!state.attsByMsg[a.message_id]) state.attsByMsg[a.message_id] = [];
+      state.attsByMsg[a.message_id].push(a);
+    });
+  }
+
+  function fetchAttachments(messageIds) {
+    if (!messageIds.length) return Promise.resolve();
+    return sb.from('team_attachments').select(ATT_COLS).in('message_id', messageIds).order('created_at', { ascending: true }).then(function (res) {
+      if (res.error) return;
+      groupAttachments(res.data);
+      return ensureSigned((res.data || []).map(function (a) { return a.storage_path; }));
+    });
+  }
+
+  function ensureEmptyState() {
+    var feed = $('feed');
+    if (!state.messages.length) {
+      if (!feed.querySelector('.feed-empty')) {
+        feed.appendChild(h('div', { class: 'feed-empty' },
+          h('strong', { text: 'No messages yet' }),
+          h('span', { text: 'Say hello, paste a block of text, or share a file. Everything here is private to the team.' })
+        ));
+      }
+    } else {
+      var es = feed.querySelector('.feed-empty');
+      if (es) es.remove();
+    }
+  }
+
+  function refreshFeed(opts) {
+    opts = opts || {};
+    if (state.syncing || !state.me) return Promise.resolve();
+    state.syncing = true;
+
+    var limit = CFG.FEED_PAGE_SIZE;
+    var wasNearBottom = feedIsNearBottom();
+    return sb.from('team_messages').select(MSG_COLS)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(limit)
+      .then(function (res) {
+        if (res.error) {
+          if (isAccessError(res.error)) { forceOut('Your access was turned off. Ask an admin.'); return; }
+          if (opts.initial) toast('Could not load messages: ' + errText(res.error), 'error');
+          return;
+        }
+        var rows = (res.data || []).slice().reverse();
+        var fresh = rows.filter(function (m) { return !state.rendered[m.id]; });
+        if (opts.initial) state.hasMoreOlder = (res.data || []).length >= limit;
+        var chain = Promise.resolve();
+        if (fresh.length) {
+          chain = fetchAttachments(fresh.map(function (m) { return m.id; })).then(function () {
+            var feed = $('feed');
+            fresh.forEach(function (m) {
+              state.messages.push(m);
+              state.rendered[m.id] = true;
+              feed.appendChild(buildMessageNode(m));
+            });
+          });
+        }
+        return chain.then(function () {
+          ensureEmptyState();
+          $('olderBtn').hidden = !(state.hasMoreOlder && state.messages.length);
+          if (opts.initial) {
+            state.feedStarted = true;
+            scrollToBottom(false);
+            $('jumpBtn').hidden = true;
+          } else if (fresh.length) {
+            var fromMe = fresh.every(function (m) { return m.author_id === state.me.id; });
+            if (opts.forceScroll || wasNearBottom || fromMe) {
+              scrollToBottom(true);
+              $('jumpBtn').hidden = true;
+            } else {
+              $('jumpBtn').hidden = false;
+              $('jumpBtn').textContent = '↓ ' + fresh.length + ' new message' + (fresh.length > 1 ? 's' : '');
+            }
+          }
+        });
+      }, function (e) {
+        if (opts.initial) toast('Could not load messages: ' + errText(e), 'error');
+      }).then(function () {
+        state.syncing = false;
+      });
+  }
+
+  function loadOlder() {
+    if (state.loadingOlder || !state.messages.length) return;
+    state.loadingOlder = true;
+    $('olderBtn').textContent = 'Loading…';
+    var oldest = state.messages[0];
+    sb.from('team_messages').select(MSG_COLS)
+      .lt('created_at', oldest.created_at)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(CFG.FEED_PAGE_SIZE)
+      .then(function (res) {
+        if (res.error) { toast('Could not load earlier messages: ' + errText(res.error), 'error'); return; }
+        var rows = (res.data || []).slice().reverse().filter(function (m) { return !state.rendered[m.id]; });
+        state.hasMoreOlder = (res.data || []).length >= CFG.FEED_PAGE_SIZE;
+        if (!rows.length) return;
+        return fetchAttachments(rows.map(function (m) { return m.id; })).then(function () {
+          var wrap = $('feedWrap');
+          var feed = $('feed');
+          var prevH = wrap.scrollHeight;
+          var prevTop = wrap.scrollTop;
+          rows.forEach(function (m) {
+            state.messages.unshift(m);
+            state.rendered[m.id] = true;
+            feed.insertBefore(buildMessageNode(m), feed.firstChild);
+          });
+          wrap.scrollTop = prevTop + (wrap.scrollHeight - prevH);
+        });
+      }, function (e) {
+        toast('Could not load earlier messages: ' + errText(e), 'error');
+      }).then(function () {
+        state.loadingOlder = false;
+        $('olderBtn').textContent = 'Load earlier messages';
+        $('olderBtn').hidden = !state.hasMoreOlder;
+      });
+  }
+
+  // ------------------------------------------------------------------ message rendering
+  function buildMessageNode(m) {
+    var mine = state.me && m.author_id === state.me.id;
+    var av = h('span', { class: 'avatar', text: initials(m.author_name), 'aria-hidden': 'true' });
+    av.style.setProperty('--h', roleHue(m.author_role));
+    var role = m.author_role === 'owner' || m.author_role === 'admin' || m.author_role === 'agent' ? m.author_role : 'agent';
+
+    var meta = h('div', { class: 'msg-meta' },
+      h('span', { class: 'msg-name', text: m.author_name || 'Former member' }),
+      h('span', { class: 'role-badge role-' + role, text: roleLabel(role) }),
+      h('time', { datetime: m.created_at, title: fullWhen(m.created_at), text: formatWhen(m.created_at) })
+    );
+
+    var body = h('div', { class: 'msg-body' });
+    var atts = state.attsByMsg[m.id] || [];
+    if (m.body && m.body.length) appendBody(body, m.body);
+    if (atts.length) body.appendChild(buildAttachments(atts));
+
+    return h('article', { class: 'msg' + (mine ? ' mine' : ''), dataset: { id: m.id } },
+      av,
+      h('div', { class: 'msg-main' }, meta, body)
+    );
+  }
+
+  function appendBody(container, body) {
+    var lines = String(body).replace(/\r\n/g, '\n').split('\n');
+    var textLines = [];
+    var codeLines = [];
+    var inCode = false;
+    var fence = '';
+    var lang = '';
+
+    function flushText() {
+      if (!textLines.length) return;
+      var t = textLines.join('\n');
+      if (t.trim().length) container.appendChild(h('div', { class: 'msg-text', text: t }));
+      textLines = [];
+    }
+    function flushCode() {
+      var code = codeLines.join('\n');
+      codeLines = [];
+      container.appendChild(buildCodeBlock(lang, code));
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (!inCode) {
+        var open = line.match(/^\s*(`{3,})\s*([A-Za-z0-9_+#.-]*)\s*$/);
+        if (open) {
+          flushText();
+          inCode = true;
+          fence = open[1];
+          lang = open[2] || '';
+          codeLines = [];
+          continue;
+        }
+        textLines.push(line);
+      } else {
+        var trimmed = line.trim();
+        if (trimmed.length >= fence.length && /^`+$/.test(trimmed) && trimmed.length === fence.length) {
+          flushCode();
+          inCode = false;
+          fence = '';
+          lang = '';
+          continue;
+        }
+        codeLines.push(line);
+      }
+    }
+    if (inCode) flushCode();
+    flushText();
+  }
+
+  function buildCodeBlock(lang, code) {
+    var copyBtn = h('button', { class: 'copy-btn', type: 'button', text: 'Copy' });
+    copyBtn.addEventListener('click', function () {
+      copyText(code).then(function (ok) {
+        if (!ok) { toast('Could not copy. Select the text and copy it manually.', 'error'); return; }
+        copyBtn.textContent = 'Copied!';
+        copyBtn.classList.add('copied');
+        setTimeout(function () { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('copied'); }, 1600);
+      });
+    });
+    return h('div', { class: 'code-block' },
+      h('div', { class: 'code-head' },
+        h('span', { class: 'code-lang', text: lang || 'code' }),
+        copyBtn
+      ),
+      h('pre', null, h('code', { text: code }))
+    );
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function legacyCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function buildAttachments(atts) {
+    var wrap = h('div', { class: 'attachments' });
+    var images = atts.filter(isImage);
+    var files = atts.filter(function (a) { return !isImage(a); });
+
+    if (images.length) {
+      var grid = h('div', { class: 'att-images' });
+      images.forEach(function (a) {
+        var s = state.signed[a.storage_path];
+        var url = s ? s.url : '';
+        var img = url ? h('img', { src: url, alt: a.file_name, loading: 'lazy' }) : h('div', { class: 'att-meta', text: 'Preview unavailable' });
+        var cap = h('span', { class: 'att-caption' }, h('span', { text: a.file_name }), h('small', { text: formatBytes(a.size_bytes) + ' · ' + prettyMime(a.mime_type, a.file_name) }));
+        if (url) {
+          grid.appendChild(h('a', { class: 'att-image', href: url, target: '_blank', rel: 'noopener', title: 'Open ' + a.file_name + ' (download)' }, img, cap));
+        } else {
+          grid.appendChild(h('div', { class: 'att-image' }, img, cap));
+        }
+      });
+      wrap.appendChild(grid);
+    }
+
+    files.forEach(function (a) {
+      var s = state.signed[a.storage_path];
+      var url = s ? s.url : '';
+      var extLabel = prettyMime(a.mime_type, a.file_name);
+      var info = h('span', { class: 'att-info' },
+        h('span', { class: 'att-name', text: a.file_name, title: a.file_name }),
+        h('span', { class: 'att-meta', text: extLabel + ' · ' + formatBytes(a.size_bytes) + ' · ' + (a.mime_type || 'unknown type') })
+      );
+      var link = h('a', {
+        class: 'att-file',
+        href: url || '#',
+        target: '_blank',
+        rel: 'noopener',
+        download: a.file_name,
+        title: 'Download ' + a.file_name
+      },
+        h('span', { class: 'att-icon', text: extLabel }),
+        info,
+        h('span', { class: 'att-dl', text: url ? 'Download' : 'Unavailable' })
+      );
+      if (url) {
+        link.addEventListener('click', function (ev) {
+          // Force a real download with the original file name when possible.
+          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;
+          ev.preventDefault();
+          downloadBlob(url, a.file_name, link);
+        });
+      } else {
+        link.addEventListener('click', function (ev) { ev.preventDefault(); });
+      }
+      wrap.appendChild(link);
+    });
+
+    return wrap;
+  }
+
+  function downloadBlob(url, name, link) {
+    var label = link.querySelector('.att-dl');
+    if (label) label.textContent = '…';
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    }).then(function (blob) {
+      var obj = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = obj;
+      a.download = name || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(obj); }, 30000);
+    }).catch(function () {
+      window.open(url, '_blank', 'noopener');
+    }).then(function () {
+      if (label) label.textContent = 'Download';
+    });
+  }
+
+  // ------------------------------------------------------------------ composer
+  function autoGrow() {
+    var ta = $('msgInput');
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 220) + 'px';
+  }
+
+  function setComposerBusy(busy) {
+    $('sendBtn').disabled = busy;
+    $('attachBtn').disabled = busy;
+    $('blockBtn').disabled = busy;
+  }
+
+  function setUploadStatus(text) {
+    var el = $('uploadStatus');
+    if (!text) { el.hidden = true; el.textContent = ''; return; }
+    el.hidden = false;
+    el.textContent = text;
+  }
+
+  function validateFile(file) {
+    if (file.size > MAX_BYTES) {
+      toast('"' + file.name + '" is ' + formatBytes(file.size) + '. The limit is ' + formatBytes(MAX_BYTES) + ' per file.', 'error', 7000);
+      return false;
+    }
+    return true;
+  }
+
+  function addPendingFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var added = 0;
+    files.forEach(function (f) {
+      if (!validateFile(f)) return;
+      if (state.pendingFiles.length >= CFG.MAX_ATTACHMENTS_PER_MESSAGE) {
+        toast('You can attach up to ' + CFG.MAX_ATTACHMENTS_PER_MESSAGE + ' files to one message.', 'error');
+        return;
+      }
+      var dup = state.pendingFiles.some(function (p) { return p.name === f.name && p.size === f.size && p.lastModified === f.lastModified; });
+      if (dup) return;
+      state.pendingFiles.push(f);
+      added++;
+    });
+    renderPending();
+    if (added) $('msgInput').focus();
+  }
+
+  function renderPending() {
+    var box = $('pendingFiles');
+    box.textContent = '';
+    if (!state.pendingFiles.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    state.pendingFiles.forEach(function (f, idx) {
+      box.appendChild(h('span', { class: 'pending-chip' },
+        h('span', { class: 'pc-name', text: f.name, title: f.name }),
+        h('span', { class: 'pc-size', text: formatBytes(f.size) }),
+        h('button', {
+          class: 'pc-remove', type: 'button', title: 'Remove ' + f.name, 'aria-label': 'Remove ' + f.name, text: '✕',
+          onclick: function () {
+            if (state.sending) return;
+            state.pendingFiles.splice(idx, 1);
+            renderPending();
+          }
+        })
+      ));
+    });
+  }
+
+  function uploadOne(file) {
+    var ext = extOf(file.name).replace(/[^a-z0-9]/g, '').slice(0, 10);
+    var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2));
+    var path = state.me.id + '/' + rand + (ext ? '.' + ext : '');
+    var mime = file.type || 'application/octet-stream';
+    return sb.storage.from(CFG.BUCKET).upload(path, file, {
+      contentType: mime,
+      cacheControl: '3600',
+      upsert: false
+    }).then(function (res) {
+      if (res.error) throw new Error('Upload failed for "' + file.name + '": ' + errText(res.error));
+      return { path: path, name: file.name, mime: mime, size: file.size };
+    });
+  }
+
+  function sendMessage() {
+    if (state.sending || !state.me) return;
+    var text = $('msgInput').value;
+    var files = state.pendingFiles.slice();
+    if (!text.trim() && !files.length) {
+      $('msgInput').focus();
+      return;
+    }
+    if (text.length > 200000) {
+      toast('That message is too long (over 200,000 characters). Send it in parts.', 'error');
+      return;
+    }
+    state.sending = true;
+    setComposerBusy(true);
+    var descriptors = [];
+
+    var chain = Promise.resolve();
+    files.forEach(function (f, i) {
+      chain = chain.then(function () {
+        setUploadStatus('Uploading ' + (i + 1) + ' of ' + files.length + ': ' + f.name);
+        return uploadOne(f).then(function (d) { descriptors.push(d); });
+      });
+    });
+
+    chain.then(function () {
+      setUploadStatus(files.length ? 'Posting message…' : 'Sending…');
+      return sb.rpc('team_post_message', { p_body: text, p_attachments: descriptors });
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      $('msgInput').value = '';
+      autoGrow();
+      state.pendingFiles = [];
+      renderPending();
+      return refreshFeed({ forceScroll: true });
+    }).catch(function (e) {
+      if (isAccessError(e)) { forceOut('Your access was turned off. Ask an admin.'); return; }
+      toast('Message not sent. ' + errText(e), 'error', 8000);
+    }).then(function () {
+      state.sending = false;
+      setComposerBusy(false);
+      setUploadStatus('');
+    });
+  }
+
+  // ------------------------------------------------------------------ paste block modal
+  var TEXT_EXTS = ['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'css', 'html', 'htm', 'xml', 'svg', 'csv', 'log', 'yml', 'yaml', 'sql', 'py', 'sh', 'bash', 'env', 'ini', 'toml', 'java', 'c', 'h', 'cpp', 'cs', 'go', 'rs', 'rb', 'php', 'bat', 'ps1', 'tsv'];
+  var LANG_MAP = { js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', tsx: 'tsx', json: 'json', md: 'md', markdown: 'md', txt: 'text', text: 'text', html: 'html', htm: 'html', css: 'css', csv: 'csv', tsv: 'tsv', log: 'log', sql: 'sql', py: 'python', sh: 'bash', bash: 'bash', yml: 'yaml', yaml: 'yaml', xml: 'xml', svg: 'xml', java: 'java', c: 'c', h: 'c', cpp: 'cpp', cs: 'csharp', go: 'go', rs: 'rust', rb: 'ruby', php: 'php', bat: 'bat', ps1: 'powershell', ini: 'ini', toml: 'toml', env: 'bash' };
+
+  function isTextFile(f) {
+    var ext = extOf(f.name);
+    if (TEXT_EXTS.indexOf(ext) !== -1) return true;
+    return /^text\//i.test(f.type || '') || /json|javascript|xml/i.test(f.type || '');
+  }
+
+  function openBlockModal() {
+    state.blockFiles = [];
+    $('blockText').value = '';
+    $('blockAsCode').checked = true;
+    $('blockSplit').checked = false;
+    $('blockLang').value = '';
+    $('blockFileInput').value = '';
+    setBlockError('');
+    renderBlockFiles();
+    $('blockModal').hidden = false;
+    setTimeout(function () { $('blockText').focus(); }, 60);
+  }
+
+  function setBlockError(msg) {
+    var el = $('blockError');
+    if (!msg) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function renderBlockFiles() {
+    var box = $('blockFiles');
+    box.textContent = '';
+    var info = $('blockFileInfo');
+    if (!state.blockFiles.length) {
+      box.hidden = true;
+      info.textContent = 'No files chosen';
+      return;
+    }
+    box.hidden = false;
+    info.textContent = state.blockFiles.length + ' file' + (state.blockFiles.length > 1 ? 's' : '') + ' ready';
+    state.blockFiles.forEach(function (f, idx) {
+      box.appendChild(h('div', { class: 'block-file' },
+        h('span', { text: f.name + ' · ' + formatBytes(f.size) }),
+        h('button', {
+          class: 'btn btn-ghost btn-sm', type: 'button', text: 'Remove',
+          onclick: function () { state.blockFiles.splice(idx, 1); $('blockFileInput').value = ''; renderBlockFiles(); }
+        })
+      ));
+    });
+  }
+
+  function addBlockFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    var rejected = [];
+    files.forEach(function (f) {
+      if (f.size > 5 * 1024 * 1024) { rejected.push(f.name + ' (over 5 MB — attach it as a file instead)'); return; }
+      if (!isTextFile(f)) { rejected.push(f.name + ' (not a text or code file)'); return; }
+      state.blockFiles.push(f);
+    });
+    if (rejected.length) setBlockError('Skipped: ' + rejected.join('; '));
+    else setBlockError('');
+    renderBlockFiles();
+  }
+
+  function fenceWrap(lang, code) {
+    var runs = code.match(/`+/g) || [];
+    var maxRun = 0;
+    runs.forEach(function (r) { if (r.length > maxRun) maxRun = r.length; });
+    var fence = new Array(Math.max(3, maxRun + 1) + 1).join('`');
+    return fence + (lang || '') + '\n' + code.replace(/\n+$/, '') + '\n' + fence;
+  }
+
+  function chunkText(text, limit) {
+    limit = limit || 12000;
+    if (text.length <= limit) return [text];
+    var out = [];
+    var lines = text.split('\n');
+    var buf = '';
+    lines.forEach(function (line) {
+      while (line.length > limit) {
+        if (buf) { out.push(buf); buf = ''; }
+        out.push(line.slice(0, limit));
+        line = line.slice(limit);
+      }
+      if (buf && buf.length + 1 + line.length > limit) { out.push(buf); buf = ''; }
+      buf = buf ? buf + '\n' + line : line;
+    });
+    if (buf) out.push(buf);
+    return out;
+  }
+
+  function sendBlock() {
+    setBlockError('');
+    var asCode = $('blockAsCode').checked;
+    var langSel = $('blockLang').value;
+    var split = $('blockSplit').checked;
+    var jobs = [];
+
+    // Files first (each file = one block).
+    var readChain = Promise.resolve();
+    state.blockFiles.forEach(function (f) {
+      readChain = readChain.then(function () {
+        return f.text().then(function (content) {
+          var ext = extOf(f.name);
+          jobs.push({ content: content.replace(/\r\n/g, '\n').replace(/\n+$/, ''), lang: asCode ? (LANG_MAP[ext] || '') : '', asCode: asCode });
+        }, function () {
+          setBlockError('Could not read "' + f.name + '".');
+        });
+      });
+    });
+
+    readChain.then(function () {
+      var pasted = $('blockText').value.replace(/\r\n/g, '\n');
+      if (pasted.trim()) {
+        var parts = split ? pasted.split(/^[ \t]*---[ \t]*$/m).map(function (s) { return s.replace(/^\n+|\n+$/g, ''); }).filter(function (s) { return s.trim(); }) : [pasted.replace(/\n+$/, '')];
+        parts.forEach(function (p) {
+          jobs.push({ content: p, lang: asCode ? langSel : '', asCode: asCode });
+        });
+      }
+      if (!jobs.length) {
+        setBlockError('Paste some text or choose at least one text or code file.');
+        throw new Error('__stop__');
+      }
+      // Turn each job into one or more message bodies.
+      var bodies = [];
+      jobs.forEach(function (job) {
+        chunkText(job.content, 12000).forEach(function (part) {
+          bodies.push(job.asCode ? fenceWrap(job.lang, part) : part);
+        });
+      });
+      if (bodies.length > 60) {
+        setBlockError('That would send ' + bodies.length + ' messages (max 60 at once). Send it in smaller parts.');
+        throw new Error('__stop__');
+      }
+      var btn = $('blockSend');
+      btn.disabled = true;
+      var i = 0;
+      function next() {
+        if (i >= bodies.length) return Promise.resolve();
+        btn.textContent = 'Sending ' + (i + 1) + ' of ' + bodies.length + '…';
+        return sb.rpc('team_post_message', { p_body: bodies[i], p_attachments: [] }).then(function (r) {
+          if (r.error) throw r.error;
+          i++;
+          return next();
+        });
+      }
+      return next().then(function () {
+        btn.disabled = false;
+        btn.textContent = 'Send to chat';
+        $('blockModal').hidden = true;
+        toast('Sent ' + bodies.length + ' message' + (bodies.length > 1 ? 's' : '') + ' to the chat.', 'ok');
+        return refreshFeed({ forceScroll: true });
+      }, function (e) {
+        btn.disabled = false;
+        btn.textContent = 'Send to chat';
+        if (e && e.message === '__stop__') return;
+        if (isAccessError(e)) { $('blockModal').hidden = true; forceOut('Your access was turned off. Ask an admin.'); return; }
+        setBlockError('Sent ' + i + ' of ' + bodies.length + '. ' + errText(e));
+        refreshFeed({ forceScroll: true });
+      });
+    }).catch(function (e) {
+      if (e && e.message === '__stop__') return;
+      setBlockError(errText(e));
+    });
+  }
+
+  // ------------------------------------------------------------------ admin console
+  function setAdminMsg(elId, msg) {
+    var el = $(elId);
+    if (!msg) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function openAdmin() {
+    setAdminMsg('adminError', '');
+    setAdminMsg('adminNotice', '');
+    $('addMemberForm').reset();
+    $('adminModal').hidden = false;
+    loadMembers();
+  }
+
+  function loadMembers() {
+    var list = $('membersList');
+    list.textContent = '';
+    list.appendChild(h('p', { class: 'modal-help', text: 'Loading members…' }));
+    return sb.rpc('team_list_members').then(function (res) {
+      if (res.error) {
+        list.textContent = '';
+        list.appendChild(h('p', { class: 'modal-help', text: 'Could not load members.' }));
+        setAdminMsg('adminError', errText(res.error));
+        return;
+      }
+      renderMembers(res.data || []);
+    }, function (e) {
+      list.textContent = '';
+      list.appendChild(h('p', { class: 'modal-help', text: 'Could not load members.' }));
+      setAdminMsg('adminError', errText(e));
+    });
+  }
+
+  function renderMembers(members) {
+    var list = $('membersList');
+    list.textContent = '';
+    if (!members.length) {
+      list.appendChild(h('p', { class: 'modal-help', text: 'No members yet.' }));
+      return;
+    }
+    members.forEach(function (m) {
+      var isOwner = m.role === 'owner' || String(m.email).toLowerCase() === CFG.OWNER_EMAIL;
+      var isSelf = state.me && m.id === state.me.id;
+      var av = h('span', { class: 'avatar avatar-sm', text: initials(m.display_name), 'aria-hidden': 'true' });
+      av.style.setProperty('--h', roleHue(m.role));
+      var roleKey = m.role === 'owner' || m.role === 'admin' || m.role === 'agent' ? m.role : 'agent';
+
+      var nameRow = h('span', { class: 'member-name' },
+        h('span', { text: m.display_name }),
+        h('span', { class: 'role-badge role-' + roleKey, text: roleLabel(roleKey) }),
+        isSelf ? h('span', { class: 'tag tag-you', text: 'You' }) : null,
+        !m.is_active ? h('span', { class: 'tag tag-off', text: 'Disabled' }) : null
+      );
+
+      var controls = h('div', { class: 'member-controls' });
+      if (isOwner || isSelf) {
+        controls.appendChild(h('span', {
+          class: 'member-protected',
+          text: isOwner ? 'Owner account — protected from changes and removal' : 'This is your own account — manage it from another admin login'
+        }));
+      } else {
+        var sel = h('select', { class: 'select', 'aria-label': 'Role for ' + m.display_name });
+        if (m.role === 'admin') {
+          sel.appendChild(h('option', { value: 'admin', text: 'Admin', selected: true }));
+          sel.appendChild(h('option', { value: 'agent', text: 'Agent' }));
+        } else {
+          sel.appendChild(h('option', { value: 'agent', text: 'Agent', selected: true }));
+          sel.appendChild(h('option', { value: 'admin', text: 'Admin' }));
+        }
+        var roleBtn = h('button', { class: 'btn btn-soft btn-sm', type: 'button', text: 'Save role' });
+        roleBtn.addEventListener('click', function () {
+          if (sel.value === m.role) { setAdminMsg('adminNotice', 'Role for ' + m.display_name + ' is already ' + roleLabel(sel.value) + '.'); return; }
+          setAdminMsg('adminError', ''); setAdminMsg('adminNotice', '');
+          roleBtn.disabled = true;
+          sb.rpc('team_set_member_role', { p_member_id: m.id, p_role: sel.value }).then(function (res) {
+            roleBtn.disabled = false;
+            if (res.error) { setAdminMsg('adminError', errText(res.error)); return; }
+            setAdminMsg('adminNotice', m.display_name + ' is now ' + roleLabel(sel.value) + '.');
+            loadMembers();
+          }, function (e) { roleBtn.disabled = false; setAdminMsg('adminError', errText(e)); });
+        });
+
+        var activeBtn = h('button', { class: 'btn btn-soft btn-sm', type: 'button', text: m.is_active ? 'Disable' : 'Enable' });
+        activeBtn.addEventListener('click', function () {
+          setAdminMsg('adminError', ''); setAdminMsg('adminNotice', '');
+          activeBtn.disabled = true;
+          sb.rpc('team_set_member_active', { p_member_id: m.id, p_is_active: !m.is_active }).then(function (res) {
+            activeBtn.disabled = false;
+            if (res.error) { setAdminMsg('adminError', errText(res.error)); return; }
+            setAdminMsg('adminNotice', m.display_name + (m.is_active ? ' is disabled and can no longer enter the chat.' : ' is enabled and can enter the chat again.'));
+            loadMembers();
+          }, function (e) { activeBtn.disabled = false; setAdminMsg('adminError', errText(e)); });
+        });
+
+        var removeBtn = h('button', { class: 'btn btn-danger btn-sm', type: 'button', text: 'Remove' });
+        removeBtn.addEventListener('click', function () {
+          var ok = window.confirm('Remove ' + m.display_name + ' (' + m.email + ') from the team chat?\n\nThey will lose access at once. Their old messages stay in the chat.');
+          if (!ok) return;
+          setAdminMsg('adminError', ''); setAdminMsg('adminNotice', '');
+          removeBtn.disabled = true;
+          sb.rpc('team_remove_member', { p_member_id: m.id }).then(function (res) {
+            removeBtn.disabled = false;
+            if (res.error) { setAdminMsg('adminError', errText(res.error)); return; }
+            setAdminMsg('adminNotice', m.display_name + ' was removed from the team chat.');
+            loadMembers();
+          }, function (e) { removeBtn.disabled = false; setAdminMsg('adminError', errText(e)); });
+        });
+
+        controls.appendChild(sel);
+        controls.appendChild(roleBtn);
+        controls.appendChild(activeBtn);
+        controls.appendChild(removeBtn);
+      }
+
+      list.appendChild(h('div', { class: 'member-row' + (isOwner ? ' owner-row' : '') + (!m.is_active ? ' inactive-row' : '') },
+        h('div', { class: 'member-main' },
+          av,
+          h('div', { class: 'member-info' },
+            nameRow,
+            h('span', { class: 'member-email', text: m.email }),
+            h('span', { class: 'member-meta', text: 'Added ' + (m.created_at ? new Date(m.created_at).toLocaleDateString() : '—') })
+          )
+        ),
+        controls
+      ));
+    });
+  }
+
+  function generatePassword() {
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%*-_';
+    var out = '';
+    var arr = new Uint32Array(14);
+    (window.crypto || window.msCrypto).getRandomValues(arr);
+    for (var i = 0; i < arr.length; i++) out += chars[arr[i] % chars.length];
+    return out;
+  }
+
+  function handleAddMember(ev) {
+    ev.preventDefault();
+    setAdminMsg('adminError', '');
+    setAdminMsg('adminNotice', '');
+    var name = $('newName').value.trim();
+    var email = $('newEmail').value.trim().toLowerCase();
+    var password = $('newPassword').value;
+    var role = $('newRole').value;
+    if (name.length < 1) return setAdminMsg('adminError', 'Enter the member\'s full name.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setAdminMsg('adminError', 'Enter a valid email address.');
+    if (password.length < 8) return setAdminMsg('adminError', 'Password must be at least 8 characters.');
+    if (password.length > 72) return setAdminMsg('adminError', 'Password must be 72 characters or less.');
+    if (role !== 'agent' && role !== 'admin') return setAdminMsg('adminError', 'Choose agent or admin.');
+
+    var btn = $('addMemberBtn');
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    sb.rpc('team_create_member', { p_email: email, p_password: password, p_display_name: name, p_role: role }).then(function (res) {
+      if (res.error) {
+        setAdminMsg('adminError', errText(res.error));
+        return;
+      }
+      $('newName').value = '';
+      $('newEmail').value = '';
+      $('newPassword').value = '';
+      $('newRole').value = 'agent';
+      setAdminMsg('adminNotice', 'Account created for ' + name + ' (' + email + ') as ' + roleLabel(role) + '. Share the password you set with them now — it is not shown again.');
+      loadMembers();
+    }, function (e) {
+      setAdminMsg('adminError', errText(e));
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Create account';
+    });
+  }
+
+  // ------------------------------------------------------------------ modals
+  function closeAllModals() {
+    $('blockModal').hidden = true;
+    $('adminModal').hidden = true;
+  }
+
+  // ------------------------------------------------------------------ wiring
+  function wire() {
+    $('adminBtn').addEventListener('click', function () {
+      showLoginError('');
+      showView('login');
+    });
+    $('loginBack').addEventListener('click', function () {
+      showLoginError('');
+      showView('landing');
+    });
+    $('loginForm').addEventListener('submit', handleLoginSubmit);
+    $('signOutBtn').addEventListener('click', function () { signOut(''); showView('landing'); $('loginEmail').value = ''; $('loginPassword').value = ''; });
+    $('adminConsoleBtn').addEventListener('click', openAdmin);
+    $('olderBtn').addEventListener('click', loadOlder);
+    $('jumpBtn').addEventListener('click', function () {
+      scrollToBottom(true);
+      $('jumpBtn').hidden = true;
+    });
+
+    // Composer
+    var input = $('msgInput');
+    input.addEventListener('input', autoGrow);
+    input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        sendMessage();
+      }
+    });
+    input.addEventListener('paste', function (ev) {
+      var cd = ev.clipboardData;
+      if (cd && cd.files && cd.files.length) {
+        ev.preventDefault();
+        addPendingFiles(cd.files);
+      }
+    });
+    $('sendBtn').addEventListener('click', sendMessage);
+    $('attachBtn').addEventListener('click', function () { $('fileInput').click(); });
+    $('fileInput').addEventListener('change', function () {
+      addPendingFiles(this.files);
+      this.value = '';
+    });
+    $('blockBtn').addEventListener('click', openBlockModal);
+
+    // Drag and drop files over the chat
+    var dragDepth = 0;
+    var chat = $('chatView');
+    function hasFiles(ev) {
+      var dt = ev.dataTransfer;
+      if (!dt) return false;
+      if (dt.types) {
+        for (var i = 0; i < dt.types.length; i++) if (dt.types[i] === 'Files') return true;
+      }
+      return false;
+    }
+    chat.addEventListener('dragenter', function (ev) {
+      if (!hasFiles(ev) || state.view !== 'chat' || state.sending) return;
+      ev.preventDefault();
+      dragDepth++;
+      $('dropOverlay').hidden = false;
+    });
+    chat.addEventListener('dragover', function (ev) {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+    });
+    chat.addEventListener('dragleave', function (ev) {
+      if (!hasFiles(ev)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) $('dropOverlay').hidden = true;
+    });
+    chat.addEventListener('drop', function (ev) {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth = 0;
+      $('dropOverlay').hidden = true;
+      if (state.view !== 'chat' || state.sending) return;
+      addPendingFiles(ev.dataTransfer.files);
+    });
+    // Stop the browser from opening a dropped file outside the composer
+    window.addEventListener('dragover', function (ev) { if (hasFiles(ev)) ev.preventDefault(); });
+    window.addEventListener('drop', function (ev) { if (hasFiles(ev)) ev.preventDefault(); });
+
+    // Paste block modal
+    $('blockPickFiles').addEventListener('click', function () { $('blockFileInput').click(); });
+    $('blockFileInput').addEventListener('change', function () {
+      addBlockFiles(this.files);
+      this.value = '';
+    });
+    $('blockSend').addEventListener('click', sendBlock);
+    $('blockAsCode').addEventListener('change', function () {
+      $('blockLangWrap').style.opacity = this.checked ? '1' : '.45';
+    });
+
+    // Admin
+    $('addMemberForm').addEventListener('submit', handleAddMember);
+    $('genPassword').addEventListener('click', function () {
+      $('newPassword').value = generatePassword();
+      $('newPassword').focus();
+    });
+    $('reloadMembersBtn').addEventListener('click', function () {
+      setAdminMsg('adminError', ''); setAdminMsg('adminNotice', '');
+      loadMembers();
+    });
+
+    // Modal close buttons and click-outside
+    document.querySelectorAll('[data-close]').forEach(function (btn) {
+      btn.addEventListener('click', function () { $(btn.getAttribute('data-close')).hidden = true; });
+    });
+    ['blockModal', 'adminModal'].forEach(function (id) {
+      $(id).addEventListener('mousedown', function (ev) {
+        if (ev.target === this) this.hidden = true;
+      });
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        if (!$('blockModal').hidden) $('blockModal').hidden = true;
+        else if (!$('adminModal').hidden) $('adminModal').hidden = true;
+        else if (state.view === 'login') { showLoginError(''); showView('landing'); }
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ boot
+  function boot() {
+    wire();
+    autoGrow();
+    showView('landing');
+    sb.auth.getSession().then(function (res) {
+      var session = res && res.data && res.data.session;
+      if (!session) return;
+      return checkMember().then(function (chk) {
+        if (chk.ok) return enterChat(chk.me);
+        return sb.auth.signOut().then(function () {
+          showView('login');
+          showLoginError(chk.message);
+        });
+      });
+    }).catch(function () {});
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
