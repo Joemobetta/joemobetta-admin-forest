@@ -20,13 +20,15 @@ The site lives side by side with the older admin chat in the same Supabase proje
 index.html                      landing page, login, chat, paste-block modal, admin console
 css/styles.css                  forest theme, chat layout, mobile rules
 js/config.js                    public Supabase URL + anon key + limits
-js/forest.js                    parallax and drifting-leaf canvas
+js/forest.js                    forest backdrop loader, parallax and drifting-leaf canvas
 js/app.js                       auth, feed, uploads, paste block, admin console
-assets/forest.jpg               forest background photo
+assets/forest.svg.gz.b64        layered forest scene (vector SVG, gzip + base64, unpacked in the browser)
 _headers                        Cloudflare Pages headers (noindex, CSP, security)
 robots.txt                      Disallow all
 supabase/migrations/0001_team_chat.sql   tables, RPCs, RLS policies, bucket
 ```
+
+The forest scene is a generated vector illustration (layered trunks, far trees, mist bands, light rays, ferns). It is stored as `assets/forest.svg.gz.b64` to keep the file small; `js/forest.js` unpacks it in the browser and uses it as the backdrop for the landing page and the chat view. Browsers without `DecompressionStream` still show the dark green gradient fallback.
 
 ## Supabase
 
@@ -59,8 +61,6 @@ POLL_MS: 4000
 
 The anon key is safe to ship in a browser: RLS limits what it can do. **Never** put the `service_role` / `sb_secret_...` key in this repo or in `config.js`.
 
-The Supabase JS client is loaded from jsDelivr (pinned to 2.49.8, with a subresource-integrity hash) so the repository stays small. The `_headers` file allows that one CDN in the Content-Security-Policy.
-
 Optional hardening in the Supabase dashboard: **Authentication → Sign In / Providers → Email** → turn off *Allow new users to sign up*. The app has no sign-up form and accounts can only be created by an admin from inside the chat, so this is a second lock on the same door.
 
 ## First admin / first login
@@ -76,7 +76,7 @@ There is no public sign-up. Anyone who signs in without a row in `team_members`,
 ## Using the chat
 
 - **Messages:** chronological feed, newest at the bottom, auto-scroll, 4-second refresh, plus refresh on tab focus.
-- **Code blocks:** write fenced code with three backticks. Each block gets a **Copy** button.
+- **Code blocks:** write fenced code with three backticks (` ```js … ``` `). Each block gets a **Copy** button.
 - **Attach files:** paperclip button (multi-select), drag and drop onto the chat, or paste a file from the clipboard. Up to 20 files per message, 25 MB per file. Images show a preview and open in a new tab; every other file shows type, size and a **Download** button. Files over 25 MB are rejected with a clear message.
 - **Paste block:** paste many lines or pick `.txt/.md/.json/.js/...` files. Options: format as a code block, choose a language, split pasted text at lines that are only `---`. Long blocks are split into 12,000-character messages. Pick several files and each file becomes its own message.
 - **Team console (owner + admins):** list members, create agent/admin accounts (name, email, 8–72 character password, with a password generator), change role, disable/enable, remove. Agents cannot open the console, and the database rejects admin calls from agent sessions.
