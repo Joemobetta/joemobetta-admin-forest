@@ -1,0 +1,25 @@
+name: Point CSS background at forest.webp
+
+on:
+  push:
+    paths:
+      - '.github/workflows/fix-css-bg.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace stale forest.jpg reference
+        run: |
+          set -euo pipefail
+          sed -i 's#\.\./assets/forest\.jpg#../assets/forest.webp#g' css/styles.css
+          if grep -q 'forest\.jpg' css/styles.css; then echo 'stale reference remains'; exit 1; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add css/styles.css
+          git commit -m "Point CSS forest background at assets/forest.webp"
+          git push
