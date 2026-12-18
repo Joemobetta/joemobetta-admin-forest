@@ -1,0 +1,29 @@
+name: Push front page fix
+on:
+  push:
+    paths:
+      - '.push/GO'
+permissions:
+  contents: write
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decode and verify
+        run: |
+          set -euo pipefail
+          cat .push/index.html.part* | base64 -d | gunzip > index.html
+          cat .push/css_styles.css.part* | base64 -d | gunzip > css/styles.css
+          echo "eb3310183c6abb99c1fb8d9b9ec9395db461b784719b9714d8b3e89f3e2ef5f2  index.html" | sha256sum -c -
+          echo "83d75188fe0c0886054496bd075904acb59e2744ffa2adbefdab2396b8da901e  css/styles.css" | sha256sum -c -
+          rm -rf .push
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -m "Rename front page button to Joegetta Mobetta Team Chat"
+          git push
