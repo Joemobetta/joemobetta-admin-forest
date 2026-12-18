@@ -20,15 +20,15 @@ The site lives side by side with the older admin chat in the same Supabase proje
 index.html                      landing page, login, chat, paste-block modal, admin console
 css/styles.css                  forest theme, chat layout, mobile rules
 js/config.js                    public Supabase URL + anon key + limits
-js/forest.js                    forest backdrop loader, parallax and drifting-leaf canvas
+js/forest.js                    forest photo loader, parallax and drifting-leaf canvas
 js/app.js                       auth, feed, uploads, paste block, admin console
-assets/forest.svg.gz.b64        layered forest scene (vector SVG, gzip + base64, unpacked in the browser)
+assets/forest.webp.part00..08   forest photo (1200px WebP, 60 KB), stored as base64 text parts
 _headers                        Cloudflare Pages headers (noindex, CSP, security)
 robots.txt                      Disallow all
 supabase/migrations/0001_team_chat.sql   tables, RPCs, RLS policies, bucket
 ```
 
-The forest scene is a generated vector illustration (layered trunks, far trees, mist bands, light rays, ferns). It is stored as `assets/forest.svg.gz.b64` to keep the file small; `js/forest.js` unpacks it in the browser and uses it as the backdrop for the landing page and the chat view. Browsers without `DecompressionStream` still show the dark green gradient fallback.
+The forest backdrop is a real forest photo (sun rays through tall trunks, ferns and moss), resized to 1200px wide and saved as a WebP image of 60,432 bytes (about 60 KB) at quality 48. The repo stores it as nine base64 text parts (`assets/forest.webp.part00` to `part08`, 80,576 characters in total). `js/forest.js` fetches the parts, joins them, decodes the image and uses it as the backdrop for the landing page and the chat view. The mist bands, light rays and falling-leaf canvas are separate layers that sit on top of the photo. If the photo cannot load, the dark green gradient stays visible.
 
 ## Supabase
 
