@@ -159,6 +159,8 @@
     threadId: null,
     treeOpen: false,
     pendingFiles: [],
+    pendingSelected: [],
+    pendingThumbs: [],
     blockFiles: [],
     sending: false,
     syncing: false,
@@ -263,7 +265,8 @@
     state.profileSig = '';
     state.avatarSigned = {};
     state.profileBusy = false;
-    state.pendingFiles = [];
+    clearPending();
+    $('queueModal').hidden = true;
     state.threads = [];
     state.threadId = null;
     state.treeOpen = false;
@@ -786,13 +789,19 @@
     $('sendBtn').disabled = busy;
     $('attachBtn').disabled = busy;
     $('blockBtn').disabled = busy;
+    var fb = $('folderBtn');
+    if (fb) fb.disabled = busy;
+    renderQueue();
   }
 
   function setUploadStatus(text) {
-    var el = $('uploadStatus');
-    if (!text) { el.hidden = true; el.textContent = ''; return; }
-    el.hidden = false;
-    el.textContent = text;
+    var els = [$('uploadStatus'), $('queueStatus')];
+    els.forEach(function (el) {
+      if (!el) return;
+      if (!text) { el.hidden = true; el.textContent = ''; return; }
+      el.hidden = false;
+      el.textContent = text;
+    });
   }
 
   function validateFile(file) {
@@ -803,23 +812,88 @@
     return true;
   }
 
-  function addPendingFiles(fileList) {
-    var files = Array.prototype.slice.call(fileList || []);
-    if (!files.length) return;
-    var added = 0;
+  var IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'heic', 'heif', 'jfif'];
+
+  function isImageFile(f) {
+    var type = String(f.type || '').toLowerCase();
+    if (type.indexOf('image/') === 0) return type.indexOf('svg') === -1;
+    if (type) return false;
+    return IMAGE_EXTS.indexOf(extOf(f.name)) !== -1;
+  }
+
+  function thumbFor(f) {
+    if (!isImageFile(f)) return null;
+    try { return window.URL.createObjectURL(f); } catch (e) { return null; }
+  }
+
+  function clearPending() {
+    state.pendingThumbs.forEach(function (u) {
+      if (u) { try { window.URL.revokeObjectURL(u); } catch (e) {} }
+    });
+    state.pendingFiles = [];
+    state.pendingSelected = [];
+    state.pendingThumbs = [];
+  }
+
+  function queueSummaryText(files) {
+    var photos = 0, others = 0, total = 0;
     files.forEach(function (f) {
+      total += f.size || 0;
+      if (isImageFile(f)) photos++; else others++;
+    });
+    var parts = [];
+    if (photos) parts.push(photos + (photos === 1 ? ' photo' : ' photos'));
+    if (others) parts.push(others + (others === 1 ? ' file' : ' files'));
+    if (!parts.length) parts.push('0 photos');
+    return parts.join(', ') + ', ' + formatBytes(total);
+  }
+
+  function pendingSelectionCount() {
+    var n = 0;
+    state.pendingSelected.forEach(function (s) { if (s) n++; });
+    return n;
+  }
+
+  // Adds files to the upload list. opts.imagesOnly keeps only pictures
+  // (used for folder uploads, where a folder may hold other files too).
+  function addPendingFiles(fileList, opts) {
+    opts = opts || {};
+    var incoming = Array.prototype.slice.call(fileList || []);
+    if (!incoming.length) return;
+    var files = incoming;
+    var skipped = 0;
+    if (opts.imagesOnly) {
+      files = incoming.filter(function (f) { if (isImageFile(f)) return true; skipped++; return false; });
+    }
+    var added = 0;
+    var capped = false;
+    files.forEach(function (f) {
+      if (capped) return;
       if (!validateFile(f)) return;
       if (state.pendingFiles.length >= CFG.MAX_ATTACHMENTS_PER_MESSAGE) {
-        toast('You can attach up to ' + CFG.MAX_ATTACHMENTS_PER_MESSAGE + ' files to one message.', 'error');
+        capped = true;
         return;
       }
       var dup = state.pendingFiles.some(function (p) { return p.name === f.name && p.size === f.size && p.lastModified === f.lastModified; });
       if (dup) return;
       state.pendingFiles.push(f);
+      state.pendingSelected.push(true);
+      state.pendingThumbs.push(thumbFor(f));
       added++;
     });
     renderPending();
-    if (added) $('msgInput').focus();
+    renderQueue();
+    if (!added) {
+      if (capped) toast('You can attach up to ' + CFG.MAX_ATTACHMENTS_PER_MESSAGE + ' files to one message.', 'error', 6000);
+      else if (opts.imagesOnly && skipped) toast('No pictures found in that folder.', 'error');
+      return;
+    }
+    if (capped) {
+      toast('Only the first ' + CFG.MAX_ATTACHMENTS_PER_MESSAGE + ' files were added. Send them, then add the rest.', 'error', 7000);
+    } else if (opts.imagesOnly && skipped) {
+      toast('Skipped ' + skipped + ' file' + (skipped === 1 ? '' : 's') + ' that ' + (skipped === 1 ? 'is' : 'are') + ' not a picture.');
+    }
+    openQueue();
   }
 
   function renderPending() {
@@ -830,20 +904,121 @@
       return;
     }
     box.hidden = false;
+    var total = state.pendingFiles.length;
+    box.appendChild(h('span', { class: 'pending-summary', text: queueSummaryText(state.pendingFiles) }));
+    box.appendChild(h('span', { class: 'pending-picked', text: pendingSelectionCount() + ' of ' + total + ' selected' }));
+    box.appendChild(h('button', { class: 'btn btn-soft btn-sm', type: 'button', text: 'Review', onclick: openQueue }));
+    box.appendChild(h('button', {
+      class: 'btn btn-ghost btn-sm', type: 'button', text: 'Clear',
+      onclick: function () {
+        if (state.sending) return;
+        clearPending();
+        renderPending();
+        renderQueue();
+      }
+    }));
+  }
+
+  function openQueue() {
+    if (!state.pendingFiles.length) return;
+    renderQueue();
+    $('queueModal').hidden = false;
+  }
+
+  function renderQueue() {
+    var modal = $('queueModal');
+    var list = $('queueList');
+    if (!modal || !list) return;
+    if (!state.pendingFiles.length) {
+      list.textContent = '';
+      modal.hidden = true;
+      return;
+    }
+    var total = state.pendingFiles.length;
+    var sel = pendingSelectionCount();
+    $('queueSummary').textContent = queueSummaryText(state.pendingFiles);
+    $('queueSelectAll').textContent = sel === total ? 'Select none' : 'Select all';
+    $('queueSelectAll').disabled = state.sending;
+    $('queueRemoveSel').disabled = state.sending || sel === 0;
+    $('queueAddPhotos').disabled = state.sending;
+    var addFolder = $('queueAddFolder');
+    if (addFolder) addFolder.disabled = state.sending;
+    var upBtn = $('queueUploadBtn');
+    upBtn.disabled = state.sending || sel === 0;
+    upBtn.textContent = sel ? ('Upload ' + sel + (sel === 1 ? ' file' : ' files')) : 'Upload';
+    list.textContent = '';
     state.pendingFiles.forEach(function (f, idx) {
-      box.appendChild(h('span', { class: 'pending-chip' },
-        h('span', { class: 'pc-name', text: f.name, title: f.name }),
-        h('span', { class: 'pc-size', text: formatBytes(f.size) }),
+      var selected = !!state.pendingSelected[idx];
+      var url = state.pendingThumbs[idx];
+      var thumb = h('span', { class: 'queue-thumb' },
+        h('span', { class: 'queue-ext', text: prettyMime(f.type, f.name) }),
+        url ? h('img', { src: url, alt: '', loading: 'lazy', onerror: function () { this.style.display = 'none'; } }) : null
+      );
+      var row = h('div', { class: 'queue-row' + (selected ? ' is-selected' : ''), role: 'listitem' },
         h('button', {
-          class: 'pc-remove', type: 'button', title: 'Remove ' + f.name, 'aria-label': 'Remove ' + f.name, text: '✕',
-          onclick: function () {
-            if (state.sending) return;
-            state.pendingFiles.splice(idx, 1);
-            renderPending();
-          }
+          class: 'queue-check', type: 'button', role: 'checkbox', 'aria-checked': selected ? 'true' : 'false',
+          'aria-label': 'Select ' + f.name, text: selected ? '✓' : ''
+        }),
+        thumb,
+        h('span', { class: 'queue-meta' },
+          h('span', { class: 'queue-name', text: f.name, title: f.name }),
+          h('span', { class: 'queue-size', text: formatBytes(f.size) + (isImageFile(f) ? '' : ' · not a photo') })
+        ),
+        h('button', {
+          class: 'queue-remove', type: 'button', 'aria-label': 'Remove ' + f.name, title: 'Remove ' + f.name, text: '✕',
+          onclick: function (ev) { ev.stopPropagation(); removePendingIndexes([idx]); }
         })
-      ));
+      );
+      row.addEventListener('click', function (ev) {
+        if (ev.target.closest && ev.target.closest('.queue-remove')) return;
+        togglePending(idx);
+      });
+      list.appendChild(row);
     });
+  }
+
+  function togglePending(idx) {
+    if (state.sending) return;
+    if (idx < 0 || idx >= state.pendingFiles.length) return;
+    state.pendingSelected[idx] = !state.pendingSelected[idx];
+    renderPending();
+    renderQueue();
+  }
+
+  function toggleSelectAll() {
+    if (state.sending || !state.pendingFiles.length) return;
+    var allSel = pendingSelectionCount() === state.pendingFiles.length;
+    state.pendingSelected = state.pendingFiles.map(function () { return !allSel; });
+    renderPending();
+    renderQueue();
+  }
+
+  function removePendingIndexes(indexes, force) {
+    if (state.sending && !force) return;
+    var drop = {};
+    indexes.forEach(function (i) { drop[i] = true; });
+    var files = [], sel = [], thumbs = [];
+    state.pendingFiles.forEach(function (f, i) {
+      if (drop[i]) {
+        var u = state.pendingThumbs[i];
+        if (u) { try { window.URL.revokeObjectURL(u); } catch (e) {} }
+        return;
+      }
+      files.push(f);
+      sel.push(state.pendingSelected[i]);
+      thumbs.push(state.pendingThumbs[i]);
+    });
+    state.pendingFiles = files;
+    state.pendingSelected = sel;
+    state.pendingThumbs = thumbs;
+    renderPending();
+    renderQueue();
+  }
+
+  function removeSelectedPending() {
+    var idxs = [];
+    state.pendingSelected.forEach(function (s, i) { if (s) idxs.push(i); });
+    removePendingIndexes(idxs);
   }
 
   function uploadOne(file) {
@@ -865,9 +1040,12 @@
     if (state.sending || !state.me) return;
     if (!state.threadId) { toast('Open a chat feed from the tree first.', 'error'); return; }
     var text = $('msgInput').value;
-    var files = state.pendingFiles.slice();
+    var picked = [];
+    state.pendingFiles.forEach(function (f, i) { if (state.pendingSelected[i]) picked.push(i); });
+    var files = picked.map(function (i) { return state.pendingFiles[i]; });
     if (!text.trim() && !files.length) {
-      $('msgInput').focus();
+      if (state.pendingFiles.length) toast('Select at least one file to upload, or close the list.', 'error');
+      else $('msgInput').focus();
       return;
     }
     if (text.length > 200000) {
@@ -893,14 +1071,14 @@
       if (res.error) throw res.error;
       $('msgInput').value = '';
       autoGrow();
-      state.pendingFiles = [];
-      renderPending();
+      removePendingIndexes(picked, true);
       return refreshFeed({ forceScroll: true });
     }).catch(function (e) {
       if (isAccessError(e)) { forceOut('Your access was turned off. Ask an admin.'); return; }
       toast('Message not sent. ' + errText(e), 'error', 8000);
     }).then(function () {
       state.sending = false;
+      renderPending();
       setComposerBusy(false);
       setUploadStatus('');
     });
@@ -1646,6 +1824,7 @@
     $('blockModal').hidden = true;
     $('adminModal').hidden = true;
     $('profileModal').hidden = true;
+    $('queueModal').hidden = true;
     $('treePanel').hidden = true;
     state.treeOpen = false;
     closeMainMenu();
@@ -1713,6 +1892,23 @@
       addPendingFiles(this.files);
       this.value = '';
     });
+    $('folderBtn').addEventListener('click', function () { $('folderInput').click(); });
+    $('folderInput').addEventListener('change', function () {
+      addPendingFiles(this.files, { imagesOnly: true });
+      this.value = '';
+    });
+    // Folder upload needs the browser to support directory picking.
+    // Chrome, Edge and Samsung Internet on Android do. Hide the buttons if not.
+    var supportsFolder = 'webkitdirectory' in $('folderInput');
+    if (!supportsFolder) {
+      $('folderBtn').hidden = true;
+      $('queueAddFolder').hidden = true;
+    }
+    $('queueAddPhotos').addEventListener('click', function () { $('fileInput').click(); });
+    $('queueAddFolder').addEventListener('click', function () { $('folderInput').click(); });
+    $('queueSelectAll').addEventListener('click', toggleSelectAll);
+    $('queueRemoveSel').addEventListener('click', removeSelectedPending);
+    $('queueUploadBtn').addEventListener('click', sendMessage);
     $('blockBtn').addEventListener('click', openBlockModal);
 
     // Drag and drop files over the chat
@@ -1780,7 +1976,7 @@
     document.querySelectorAll('[data-close]').forEach(function (btn) {
       btn.addEventListener('click', function () { $(btn.getAttribute('data-close')).hidden = true; });
     });
-    ['blockModal', 'adminModal', 'profileModal'].forEach(function (id) {
+    ['blockModal', 'adminModal', 'profileModal', 'queueModal'].forEach(function (id) {
       $(id).addEventListener('mousedown', function (ev) {
         if (ev.target === this) this.hidden = true;
       });
@@ -1792,6 +1988,7 @@
         else if (!$('mainMenu').hidden) closeMainMenu();
         else if (!$('blockModal').hidden) $('blockModal').hidden = true;
         else if (!$('profileModal').hidden) $('profileModal').hidden = true;
+        else if (!$('queueModal').hidden) $('queueModal').hidden = true;
         else if (!$('adminModal').hidden) $('adminModal').hidden = true;
         else if (state.view === 'login') { showLoginError(''); showView('landing'); }
       }

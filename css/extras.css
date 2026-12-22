@@ -458,3 +458,61 @@ button.me-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .profile-name { font-family: var(--serif); font-weight: 700; font-size: 1.25rem; overflow-wrap: anywhere; }
 .profile-email { font-size: 0.84rem; color: var(--muted); overflow-wrap: anywhere; }
 .profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ==========================================================================
+   Upload queue: pick many photos or a whole folder (phones)
+   ========================================================================== */
+
+.queue-modal { width: min(560px, 100%); }
+.queue-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.queue-summary-text { font-family: var(--serif); font-size: 1.05rem; font-weight: 700; }
+.queue-bulk { display: flex; gap: 8px; flex-wrap: wrap; }
+.queue-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: min(46vh, 420px); overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.queue-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px;
+  border-radius: 12px; border: 1px solid var(--line);
+  background: rgba(6, 22, 15, 0.6); cursor: pointer;
+}
+.queue-row.is-selected { background: rgba(127, 212, 162, 0.12); border-color: rgba(127, 212, 162, 0.45); }
+.queue-check {
+  flex: none; width: 28px; height: 28px; padding: 0; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.06);
+  color: var(--accent-ink); font-weight: 800; font-size: 0.9rem;
+  display: grid; place-items: center; line-height: 1;
+}
+.queue-row.is-selected .queue-check { background: linear-gradient(180deg, #8fddb0, #55b681); border-color: rgba(210, 250, 224, 0.5); }
+.queue-thumb {
+  position: relative; flex: none; width: 46px; height: 46px; border-radius: 9px;
+  overflow: hidden; background: rgba(127, 212, 162, 0.12); border: 1px solid var(--line);
+  display: grid; place-items: center;
+}
+.queue-ext { font-size: 0.58rem; font-weight: 700; letter-spacing: 0.04em; color: var(--text-soft); }
+.queue-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.queue-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.queue-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.86rem; font-weight: 600; }
+.queue-size { color: var(--muted); font-size: 0.74rem; }
+.queue-remove {
+  flex: none; width: 34px; height: 34px; border-radius: 9px; border: none;
+  background: rgba(255, 255, 255, 0.07); color: var(--text-soft);
+  font-size: 0.8rem; display: grid; place-items: center; line-height: 1;
+}
+.queue-remove:hover { background: rgba(255, 143, 125, 0.3); color: #fff; }
+.queue-add { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.pending-files { align-items: center; }
+.pending-summary { font-size: 0.84rem; font-weight: 600; }
+.pending-picked { font-size: 0.74rem; color: var(--muted); margin-right: auto; }
+
+@media (max-width: 640px) {
+  .queue-modal .modal-head { padding: 12px 14px; }
+  .queue-modal .modal-body { padding: 12px 14px; gap: 10px; }
+  .queue-modal .modal-foot { padding: 10px 14px; }
+  .queue-modal .modal-foot .btn { flex: 1; }
+  .queue-list { max-height: 42vh; }
+  .queue-add .btn { flex: 1 1 auto; }
+  .pending-files { gap: 6px; padding: 6px; }
+  .pending-summary { width: 100%; }
+}

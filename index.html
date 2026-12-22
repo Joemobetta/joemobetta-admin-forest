@@ -9,7 +9,7 @@
   <title>Joegetta MoBetta — Team</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1f17'/%3E%3Cpath d='M32 8 14 34h10L16 46h12v10h8V46h12L40 34h10z' fill='%237fd4a2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/styles.css">
-  <link rel="stylesheet" href="css/extras.css?v=20261218e">
+  <link rel="stylesheet" href="css/extras.css?v=20261222a">
 </head>
 <body>
 
@@ -126,6 +126,9 @@
               <button id="attachBtn" class="icon-btn" type="button" title="Attach files (up to 25 MB each)" aria-label="Attach files">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16.5 6v9.5a4.5 4.5 0 0 1-9 0V7a3 3 0 0 1 6 0v8.5a1.5 1.5 0 0 1-3 0V7.5H9V15a3 3 0 0 0 6 0V7a4.5 4.5 0 0 0-9 0v8.5a6 6 0 0 0 12 0V6z" fill="currentColor"/></svg>
               </button>
+              <button id="folderBtn" class="icon-btn" type="button" title="Upload a folder of photos" aria-label="Upload a folder of photos">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm2 2v9h14V8H5zm3 3h8v2H8zm0 4h5v2H8z" fill="currentColor"/></svg>
+              </button>
               <button id="blockBtn" class="icon-btn icon-btn-wide" type="button" title="Paste or upload a text block" aria-label="Paste or upload a text block">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 2h6a2 2 0 0 1 2 2v1h1a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1V4a2 2 0 0 1 2-2zm0 2v2h6V4zm-1 6 2.2 2.2L9 13.4l1.4 1.4 2.2-2.2 2.2 2.2 1.4-1.4-2.2-2.2L16.2 10l-1.4-1.4-2.2 2.2L10.4 8.6z" fill="currentColor"/></svg>
                 <span class="hide-sm">Paste block</span>
@@ -137,8 +140,9 @@
               <span class="send-label">Send</span>
             </button>
           </div>
-          <p class="composer-hint">Enter sends · Shift+Enter new line · Paste or drop files here · Max 25 MB per file</p>
+          <p class="composer-hint">Enter sends · Shift+Enter new line · Paste or drop files here · Max 25 MB per file · Up to 60 files per message</p>
           <input id="fileInput" type="file" multiple hidden>
+          <input id="folderInput" type="file" multiple webkitdirectory hidden>
         </div>
       </div>
     </div>
@@ -248,6 +252,36 @@
     </div>
   </div>
 
+  <!-- ===================== UPLOAD QUEUE MODAL ===================== -->
+  <div id="queueModal" class="overlay modal-overlay" hidden>
+    <div class="modal queue-modal" role="dialog" aria-modal="true" aria-labelledby="queueTitle">
+      <div class="modal-head">
+        <h2 id="queueTitle">Upload files</h2>
+        <button class="icon-btn modal-close" type="button" data-close="queueModal" aria-label="Close upload list">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="queue-summary">
+          <span id="queueSummary" class="queue-summary-text">0 photos</span>
+          <div class="queue-bulk">
+            <button id="queueSelectAll" class="btn btn-soft btn-sm" type="button">Select all</button>
+            <button id="queueRemoveSel" class="btn btn-ghost btn-sm" type="button">Remove</button>
+          </div>
+        </div>
+        <div id="queueList" class="queue-list" role="list"></div>
+        <div class="queue-add">
+          <button id="queueAddPhotos" class="btn btn-soft btn-sm" type="button">Choose photos or files</button>
+          <button id="queueAddFolder" class="btn btn-soft btn-sm" type="button">Upload a folder</button>
+        </div>
+        <p class="modal-help" id="queueHelp">Tap a file to keep it or leave it out. Tap Upload to send the chosen files to this chat feed.</p>
+        <div id="queueStatus" class="upload-status" role="status" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" type="button" data-close="queueModal">Close</button>
+        <button id="queueUploadBtn" class="btn btn-primary" type="button">Upload</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ===================== PROFILE MODAL ===================== -->
   <div id="profileModal" class="overlay modal-overlay" hidden>
     <div class="modal profile-modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
@@ -287,11 +321,11 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
-  <script src="js/config.js"></script>
+  <script src="js/config.js?v=20261222a"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.js" integrity="sha384-l7yJnh/cWKcqeTC5adHUdc5b+J4Kb2QTGRSkCQehn1YT5xEFlrgwnXOYuvrtI1F6" crossorigin="anonymous"></script>
   <script src="js/forest.js"></script>
   <script src="js/pdf.js?v=20261218d"></script>
-  <script src="js/app.js?v=20261218e"></script>
+  <script src="js/app.js?v=20261222a"></script>
   <script src="js/workspace.js?v=20261218d"></script>
 </body>
 </html>
