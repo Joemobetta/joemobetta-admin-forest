@@ -27,12 +27,14 @@ jobs:
           curl -fsSL --retry 4 --retry-delay 3 "${U_CSS}" -o "css/extras.css"
           curl -fsSL --retry 4 --retry-delay 3 "${U_README}" -o "README.md"
           curl -fsSL --retry 4 --retry-delay 3 "${U_MIG}" -o "supabase/migrations/0005_guest_feed.sql"
-          echo '3a4f5fab608c56077b2cf04e51723653443f35e96d981666788ca5040dd80737  index.html
-4370941ffa0dac2b4190f0c7447a0441beba976bdd37f53d00e6573050f00fb4  js/app.js
-144f4f0e5b08770fc52b99a6cf1824f5fb06426ce2e3c7b4c8b5b93390a9968d  js/config.js
-e44d1299c563711c5a547fc9cf2d84e722a1faae8a7064a60745acafa1edab03  css/extras.css
-8e9691859caa9ee391ee07570884a727863720ede1fc7038739b28b5e6428963  README.md
-5764ff1da01b37d5063fb2eb517f8020e956446d5dac97e0a8d03217c6eae100  supabase/migrations/0005_guest_feed.sql' | sha256sum -c -
+          rm -f /tmp/sums.txt
+          echo "3a4f5fab608c56077b2cf04e51723653443f35e96d981666788ca5040dd80737  index.html" >> /tmp/sums.txt
+          echo "4370941ffa0dac2b4190f0c7447a0441beba976bdd37f53d00e6573050f00fb4  js/app.js" >> /tmp/sums.txt
+          echo "144f4f0e5b08770fc52b99a6cf1824f5fb06426ce2e3c7b4c8b5b93390a9968d  js/config.js" >> /tmp/sums.txt
+          echo "e44d1299c563711c5a547fc9cf2d84e722a1faae8a7064a60745acafa1edab03  css/extras.css" >> /tmp/sums.txt
+          echo "8e9691859caa9ee391ee07570884a727863720ede1fc7038739b28b5e6428963  README.md" >> /tmp/sums.txt
+          echo "5764ff1da01b37d5063fb2eb517f8020e956446d5dac97e0a8d03217c6eae100  supabase/migrations/0005_guest_feed.sql" >> /tmp/sums.txt
+          sha256sum -c /tmp/sums.txt
       - name: Commit and push to main
         run: |
           set -e
