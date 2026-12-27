@@ -9,7 +9,7 @@
   <title>Joegetta MoBetta — Team</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1f17'/%3E%3Cpath d='M32 8 14 34h10L16 46h12v10h8V46h12L40 34h10z' fill='%237fd4a2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/styles.css">
-  <link rel="stylesheet" href="css/extras.css?v=20261222a">
+  <link rel="stylesheet" href="css/extras.css?v=20261227a">
 </head>
 <body>
 
@@ -53,6 +53,12 @@
         <div id="loginError" class="form-error" role="alert" hidden></div>
         <button id="loginSubmit" class="btn btn-primary btn-block" type="submit">Sign in</button>
       </form>
+
+      <div class="login-guest">
+        <div class="login-or"><span>or</span></div>
+        <button id="guestBtn" class="btn btn-soft btn-block" type="button">Continue as guest</button>
+        <p class="login-guest-note">Visits open the Guest Feed. You can send messages and files to the team there.</p>
+      </div>
 
       <p class="login-foot">No public sign up. Accounts are created by an admin.</p>
       <button id="loginBack" class="btn btn-ghost btn-block" type="button">← Back to the forest</button>
@@ -123,7 +129,7 @@
           <div id="uploadStatus" class="upload-status" hidden></div>
           <div class="composer-row">
             <div class="composer-tools">
-              <button id="attachBtn" class="icon-btn" type="button" title="Attach files (up to 25 MB each)" aria-label="Attach files">
+              <button id="attachBtn" class="icon-btn" type="button" title="Attach files (up to 50 MB each; bigger files are split into parts)" aria-label="Attach files">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16.5 6v9.5a4.5 4.5 0 0 1-9 0V7a3 3 0 0 1 6 0v8.5a1.5 1.5 0 0 1-3 0V7.5H9V15a3 3 0 0 0 6 0V7a4.5 4.5 0 0 0-9 0v8.5a6 6 0 0 0 12 0V6z" fill="currentColor"/></svg>
               </button>
               <button id="folderBtn" class="icon-btn" type="button" title="Upload a folder of photos" aria-label="Upload a folder of photos">
@@ -140,7 +146,7 @@
               <span class="send-label">Send</span>
             </button>
           </div>
-          <p class="composer-hint">Enter sends · Shift+Enter new line · Paste or drop files here · Max 25 MB per file · Up to 60 files per message</p>
+          <p class="composer-hint" id="composerHint">Enter sends · Shift+Enter new line · Paste or drop files here · Max 50 MB per file · Bigger files are split into parts · Up to 60 files per message</p>
           <input id="fileInput" type="file" multiple hidden>
           <input id="folderInput" type="file" multiple webkitdirectory hidden>
         </div>
@@ -321,11 +327,11 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
-  <script src="js/config.js?v=20261222a"></script>
+  <script src="js/config.js?v=20261227a"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.js" integrity="sha384-l7yJnh/cWKcqeTC5adHUdc5b+J4Kb2QTGRSkCQehn1YT5xEFlrgwnXOYuvrtI1F6" crossorigin="anonymous"></script>
   <script src="js/forest.js"></script>
   <script src="js/pdf.js?v=20261218d"></script>
-  <script src="js/app.js?v=20261222a"></script>
+  <script src="js/app.js?v=20261227a"></script>
   <script src="js/workspace.js?v=20261218d"></script>
 </body>
 </html>

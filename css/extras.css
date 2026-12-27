@@ -516,3 +516,27 @@ button.me-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
   .pending-files { gap: 6px; padding: 6px; }
   .pending-summary { width: 100%; }
 }
+
+/* ==========================================================================
+   Guest login + Guest Feed
+   ========================================================================== */
+
+.role-guest { color: #ffb38a; background: rgba(255, 160, 110, 0.13); border-color: rgba(255, 160, 110, 0.45); }
+
+.login-guest { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.login-or {
+  display: flex; align-items: center; gap: 10px;
+  color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.12em;
+}
+.login-or::before, .login-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.login-guest-note { margin: 0; text-align: center; font-size: 0.76rem; line-height: 1.4; color: var(--muted); }
+
+.thread-dot.guest { background: #ffb38a; box-shadow: 0 0 8px rgba(255, 160, 110, 0.8); }
+.thread-bar-guest { color: #ffb38a; border-color: rgba(255, 160, 110, 0.45); }
+.tree-bubble.guest { border-color: rgba(255, 160, 110, 0.55); }
+.tree-bubble.guest .bubble-kind { color: #ffb38a; }
+
+body.guest-mode #meChip { cursor: default; }
+body.guest-mode .chat-body .feed { padding-top: 20px; }
+body.guest-mode .tree-dock { display: none; }
+

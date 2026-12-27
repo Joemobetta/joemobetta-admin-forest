@@ -13,7 +13,7 @@ The site lives side by side with the older admin chat in the same Supabase proje
 | Older chat (not touched) | This site |
 | --- | --- |
 | `public.jm_accounts`, `public.jm_messages`, `public.jm_attachments` | `public.team_members`, `public.team_messages`, `public.team_attachments` |
-| bucket `jm-admin-chat` | bucket `team-chat` (private, 25 MB per file) |
+| bucket `jm-admin-chat` | bucket `team-chat` (private, 50 MB per upload; bigger files are split into parts) |
 | `jm_*` functions | `team_*` functions |
 
 ## Files
@@ -32,6 +32,9 @@ _headers                        Cloudflare Pages headers (noindex, CSP, security
 robots.txt                      Disallow all
 supabase/migrations/0001_team_chat.sql   tables, RPCs, RLS policies, bucket
 supabase/migrations/0002_workspace.sql   Team Leader role, chat tree, workspace tables and policies
+supabase/migrations/0003_profiles.sql   profile photos (looping GIF avatars)
+supabase/migrations/0004_attachment_limit.sql   60 attachments per message
+supabase/migrations/0005_guest_feed.sql  guest login, isolated Guest Feed, chunked files, 50 MB bucket limit
 ```
 
 The forest backdrop is a real forest photo (sun rays through tall trunks, ferns and moss), resized to 1200px wide and saved as a WebP image of 60,432 bytes (about 60 KB) at quality 48. It is stored as a normal image file, `assets/forest.webp`. `js/forest.js` points the landing page and the chat view at that file. The mist bands, light rays and falling-leaf canvas are separate layers that sit on top of the photo. If the photo cannot load, the dark green gradient stays visible.
@@ -71,6 +74,7 @@ To apply it to a fresh project, run the file in **SQL Editor → New query**. It
 | Admin | yes | yes | yes | yes |
 | Team Leader | yes | yes | yes | no |
 | Agent | yes | no (can open any feed) | yes | no |
+| Guest | Guest Feed only | no | no | no |
 
 To make someone a Team Leader, open **Team** (owner/admin), pick the role in the member row, or choose *Team Leader* when creating an account. Changing a role takes effect the next time the member's access is checked (within a few seconds) and the database rejects tree changes from non-privileged sessions.
 
@@ -82,7 +86,11 @@ To make someone a Team Leader, open **Team** (owner/admin), pick the role in the
 SUPABASE_URL: 'https://snkmrmjqdkwkqkexhuvf.supabase.co'
 SUPABASE_ANON_KEY: 'eyJ...'   // public "anon" key from Project Settings -> API
 BUCKET: 'team-chat'
-MAX_FILE_BYTES: 25 * 1024 * 1024
+MAX_FILE_BYTES: 50 * 1024 * 1024        // one storage upload (bucket limit)
+CHUNK_BYTES: 40 * 1024 * 1024           // part size for bigger files
+MAX_UPLOAD_BYTES: 4 * 1024 * 1024 * 1024
+GUEST_EMAIL: 'guest@guest.com'
+GUEST_PASSWORD: 'password11'
 POLL_MS: 4000
 ```
 
@@ -108,9 +116,20 @@ There is no public sign-up. Anyone who signs in without a row in `team_members`,
 - **Chat roots (tree):** each bubble is a chat feed. Click a bubble to open that feed; the bar under the header shows the feed name and, for a subroot, its parent root feed. **Team Leaders, Admins and Owners** see a builder bar: type a name, choose *New root chat feed* or *Subroot of: <root>*, and press **Add to tree**. They can also click a root bubble's *＋ subroot* button to pre-select that parent. A new feed opens as soon as it is added. Every feed has its own messages, attachments and history.
 - **Messages:** chronological feed per chat feed, newest at the bottom, auto-scroll, 4-second refresh, plus refresh on tab focus.
 - **Code blocks:** write fenced code with three backticks (` ```js … ``` `). Each block gets a **Copy** button.
-- **Attach files:** paperclip button (multi-select), drag and drop onto the chat, or paste a file from the clipboard. Up to 20 files per message, 25 MB per file. Images show a preview and open in a new tab; every other file shows type, size and a **Download** button. Files over 25 MB are rejected with a clear message.
+- **Attach files:** paperclip button (multi-select), folder picker, drag and drop onto the chat, or paste a file from the clipboard. Up to 60 files per message. One storage upload can be up to **50 MB (52,428,800 bytes)**, the Supabase Free plan maximum. Bigger files (up to 4 GB) are split into 40 MB parts and joined again in the browser when downloaded. Images show a preview and open in a new tab; every other file shows type, size and a **Download** button.
 - **Paste block:** paste many lines or pick `.txt/.md/.json/.js/...` files. Options: format as a code block, choose a language, split pasted text at lines that are only `---`. Long blocks are split into 12,000-character messages. Pick several files and each file becomes its own message.
 - **Team console (owner + admins):** list members, create agent/team leader/admin accounts (name, email, 8–72 character password, with a password generator), change role, disable/enable, remove. Agents and Team Leaders cannot open the console, and the database rejects admin calls from their sessions.
+
+## Guest feed
+
+The sign-in card has a **Continue as guest** button. It signs in with one fixed guest login (`guest@guest.com`, created once by `0005_guest_feed.sql`) and opens the root feed **Guest Feed**.
+
+- Guests can send text and upload files, including files bigger than one upload (split into parts and joined on download). Uploads work from a phone; the limit is the same 4 GB per file.
+- Guests are isolated on the server: role `guest` in `team_members`, a `team_threads.is_guest` flag, and RLS/RPC checks (`team_is_member()` excludes guests, plus `team_can_read_thread()`, `team_can_read_message()` and `team_can_read_object()`). Direct API calls as the guest return only Guest Feed rows. Other threads, messages, attachments, members, workspace tables and files outside the Guest Feed are refused.
+- The guest's name on messages is **Guest**. Guests cannot see the menu, workspace, chat tree, team console or other members.
+- Owners and admins see **Guest Feed** in the chat roots tree (marked *Guest feed*) and in the thread list, can read every guest message and file, and can reply with text or files. Team Leaders and Agents do not see the Guest Feed.
+- The guest account is protected: it cannot be removed, disabled or given another role from the team console.
+- Exact upload limits: 52,428,800 bytes (50 MiB) is the largest single upload the Supabase Free plan accepts; 52,428,801 bytes fails. Files above 52,428,800 bytes are sent in 40 MiB parts (up to 4 GiB per file) and reassembled in the browser on download.
 
 ## Using the workspace
 

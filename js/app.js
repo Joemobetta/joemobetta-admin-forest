@@ -13,6 +13,9 @@
   });
 
   var MAX_BYTES = CFG.MAX_FILE_BYTES;
+  var CHUNK_BYTES = CFG.CHUNK_BYTES || 40 * 1024 * 1024;
+  var MAX_UPLOAD_BYTES = CFG.MAX_UPLOAD_BYTES || 4 * 1024 * 1024 * 1024;
+  var GUEST_EMAIL = String(CFG.GUEST_EMAIL || 'guest@guest.com').toLowerCase();
 
   // ------------------------------------------------------------------ helpers
   function $(id) { return document.getElementById(id); }
@@ -76,6 +79,7 @@
   }
 
   function roleLabel(role) {
+    if (role === 'guest') return 'Guest';
     if (role === 'owner') return 'Owner';
     if (role === 'admin') return 'Admin';
     if (role === 'team_leader') return 'Team Leader';
@@ -83,6 +87,7 @@
   }
 
   function roleHue(role) {
+    if (role === 'guest') return 24;
     if (role === 'owner') return 42;
     if (role === 'admin') return 148;
     if (role === 'team_leader') return 268;
@@ -115,7 +120,26 @@
   }
 
   function isImage(att) {
+    if (Number(att.chunk_count) > 1) return false;
     return /^image\//i.test(att.mime_type || '') && !/svg/i.test(att.mime_type || '');
+  }
+
+  function pad6(n) {
+    var s = String(n);
+    while (s.length < 6) s = '0' + s;
+    return s;
+  }
+
+  // Storage paths for an attachment. A chunked attachment keeps its parts as
+  // 000001.part, 000002.part, ... in one folder and the browser joins them on download.
+  function chunkPaths(att) {
+    var n = Number(att && att.chunk_count) || 1;
+    if (n <= 1) return [att.storage_path];
+    var m = /^(.*)(\d{6})\.part$/.exec(att.storage_path || '');
+    if (!m) return [att.storage_path];
+    var out = [];
+    for (var i = 1; i <= n; i++) out.push(m[1] + pad6(i) + '.part');
+    return out;
   }
 
   function errText(err) {
@@ -129,7 +153,7 @@
 
   function isAccessError(err) {
     var m = (err && (err.message || err.error_description || err.msg)) || '';
-    return /Only active team members|Only admins|Only Team Leaders|Only active member/i.test(m) || (err && err.code === '42501');
+    return /Only active team members|Only admins|Only Team Leaders|Only active member|Guests can only post/i.test(m) || (err && err.code === '42501');
   }
 
   function toast(msg, type, ms) {
@@ -236,10 +260,41 @@
     });
   }
 
+  function handleGuestSignIn() {
+    showLoginError('');
+    var btn = $('guestBtn');
+    if (!btn || btn.disabled) return;
+    var oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Opening the Guest Feed…';
+    sb.auth.signInWithPassword({ email: CFG.GUEST_EMAIL, password: CFG.GUEST_PASSWORD }).then(function (res) {
+      if (res.error) {
+        var m = res.error.message || 'Guest sign in failed.';
+        if (/Invalid login credentials/i.test(m)) m = 'The guest login is not ready yet. Ask the team admin to check it.';
+        throw new Error(m);
+      }
+      return checkMember().then(function (chk) {
+        if (!chk.ok) {
+          return sb.auth.signOut().then(function () { throw new Error(chk.message); });
+        }
+        return enterChat(chk.me);
+      });
+    }).catch(function (e) {
+      showView('login');
+      showLoginError(errText(e));
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    });
+  }
+
   function signOut(notice) {
     stopPolling();
     state.me = null;
     state.pollTimer = null;
+    document.body.classList.remove('guest-mode');
+    $('menuBtn').hidden = false;
+    $('treeBtn').hidden = false;
     sb.auth.signOut().catch(function () {});
     showLoginError('');
     showView('login');
@@ -299,6 +354,20 @@
     rb.className = 'role-badge role-' + me.role;
     $('meChip').title = me.email + ' · ' + roleLabel(me.role);
     $('adminConsoleBtn').hidden = !(me.role === 'owner' || me.role === 'admin');
+    syncRoleUi();
+  }
+
+  // Guests get one clean feed: no menu, no workspace, no chat tree.
+  function syncRoleUi() {
+    var me = state.me;
+    var guest = !!(me && me.role === 'guest');
+    document.body.classList.toggle('guest-mode', guest);
+    $('menuBtn').hidden = guest;
+    $('treeBtn').hidden = guest;
+    if (guest) {
+      closeMainMenu();
+      if (state.treeOpen) closeTree();
+    }
   }
 
   function startPolling() {
@@ -338,7 +407,7 @@
 
   // ------------------------------------------------------------------ feed
   var MSG_COLS = 'id,author_id,author_name,author_role,body,created_at';
-  var ATT_COLS = 'id,message_id,file_name,mime_type,size_bytes,storage_path,created_at';
+  var ATT_COLS = 'id,message_id,file_name,mime_type,size_bytes,storage_path,chunk_count,created_at';
 
   function feedIsNearBottom() {
     var wrap = $('feedWrap');
@@ -465,7 +534,9 @@
     return sb.from('team_attachments').select(ATT_COLS).in('message_id', messageIds).order('created_at', { ascending: true }).then(function (res) {
       if (res.error) return;
       groupAttachments(res.data);
-      return ensureSigned((res.data || []).map(function (a) { return a.storage_path; }));
+      var paths = [];
+      (res.data || []).forEach(function (a) { paths = paths.concat(chunkPaths(a)); });
+      return ensureSigned(paths);
     });
   }
 
@@ -590,7 +661,7 @@
     var mine = state.me && m.author_id === state.me.id;
     var prof = m.author_id && state.profiles[m.author_id];
     var av = avatarNode(m.author_name, m.author_role, prof && prof.avatar_path);
-    var role = isTeamRole(m.author_role) ? m.author_role : 'agent';
+    var role = m.author_role === 'guest' ? 'guest' : (isTeamRole(m.author_role) ? m.author_role : 'agent');
 
     var meta = h('div', { class: 'msg-meta' },
       h('span', { class: 'msg-name', text: m.author_name || 'Former member' }),
@@ -724,9 +795,10 @@
       var s = state.signed[a.storage_path];
       var url = s ? s.url : '';
       var extLabel = prettyMime(a.mime_type, a.file_name);
+      var partCount = Number(a.chunk_count) || 1;
       var info = h('span', { class: 'att-info' },
         h('span', { class: 'att-name', text: a.file_name, title: a.file_name }),
-        h('span', { class: 'att-meta', text: extLabel + ' · ' + formatBytes(a.size_bytes) + ' · ' + (a.mime_type || 'unknown type') })
+        h('span', { class: 'att-meta', text: extLabel + ' · ' + formatBytes(a.size_bytes) + ' · ' + (a.mime_type || 'unknown type') + (partCount > 1 ? ' · ' + partCount + ' parts, joined on download' : '') })
       );
       var link = h('a', {
         class: 'att-file',
@@ -745,7 +817,7 @@
           // Force a real download with the original file name when possible.
           if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;
           ev.preventDefault();
-          downloadBlob(url, a.file_name, link);
+          downloadBlob(url, a.file_name, link, a);
         });
       } else {
         link.addEventListener('click', function (ev) { ev.preventDefault(); });
@@ -756,21 +828,56 @@
     return wrap;
   }
 
-  function downloadBlob(url, name, link) {
+  function saveBlob(blob, name) {
+    var obj = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = obj;
+    a.download = name || 'download';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(obj); }, 60000);
+  }
+
+  function downloadBlob(url, name, link, att) {
     var label = link.querySelector('.att-dl');
-    if (label) label.textContent = '…';
+    var parts = att && Number(att.chunk_count) > 1 ? chunkPaths(att) : null;
+    if (label) label.textContent = parts ? '0%' : '…';
+    if (parts) {
+      // Join the parts in order, then save one file with the original name.
+      var hasAll = parts.every(function (p) { return state.signed[p] && state.signed[p].url; });
+      var prep = hasAll ? Promise.resolve() : ensureSigned(parts);
+      prep.then(function () {
+        var buffers = [];
+        var chain = Promise.resolve();
+        parts.forEach(function (p, idx) {
+          chain = chain.then(function () {
+            var s = state.signed[p];
+            if (!s || !s.url) throw new Error('Missing part ' + (idx + 1));
+            return fetch(s.url).then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.arrayBuffer();
+            }).then(function (buf) {
+              buffers.push(buf);
+              if (label) label.textContent = Math.round((buffers.length / parts.length) * 100) + '%';
+            });
+          });
+        });
+        return chain.then(function () {
+          saveBlob(new Blob(buffers, { type: (att && att.mime_type) || 'application/octet-stream' }), name);
+        });
+      }).catch(function (err) {
+        toast('Could not join the file parts. ' + errText(err), 'error', 8000);
+      }).then(function () {
+        if (label) label.textContent = 'Download';
+      });
+      return;
+    }
     fetch(url).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.blob();
-    }).then(function (blob) {
-      var obj = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = obj;
-      a.download = name || 'download';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(obj); }, 30000);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      saveBlob(new Blob([buf], { type: (att && att.mime_type) || 'application/octet-stream' }), name);
     }).catch(function () {
       window.open(url, '_blank', 'noopener');
     }).then(function () {
@@ -805,8 +912,8 @@
   }
 
   function validateFile(file) {
-    if (file.size > MAX_BYTES) {
-      toast('"' + file.name + '" is ' + formatBytes(file.size) + '. The limit is ' + formatBytes(MAX_BYTES) + ' per file.', 'error', 7000);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast('"' + file.name + '" is ' + formatBytes(file.size) + '. The biggest file you can send is ' + formatBytes(MAX_UPLOAD_BYTES) + '.', 'error', 8000);
       return false;
     }
     return true;
@@ -1021,18 +1128,43 @@
     removePendingIndexes(idxs);
   }
 
-  function uploadOne(file) {
+  function uploadOne(file, onProgress) {
     var ext = extOf(file.name).replace(/[^a-z0-9]/g, '').slice(0, 10);
     var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2));
-    var path = state.me.id + '/' + rand + (ext ? '.' + ext : '');
     var mime = file.type || 'application/octet-stream';
-    return sb.storage.from(CFG.BUCKET).upload(path, file, {
-      contentType: mime,
-      cacheControl: '3600',
-      upsert: false
-    }).then(function (res) {
-      if (res.error) throw new Error('Upload failed for "' + file.name + '": ' + errText(res.error));
-      return { path: path, name: file.name, mime: mime, size: file.size };
+    if (file.size <= MAX_BYTES) {
+      var path = state.me.id + '/' + rand + (ext ? '.' + ext : '');
+      return sb.storage.from(CFG.BUCKET).upload(path, file, {
+        contentType: mime,
+        cacheControl: '3600',
+        upsert: false
+      }).then(function (res) {
+        if (res.error) throw new Error('Upload failed for "' + file.name + '": ' + errText(res.error));
+        return { path: path, name: file.name, mime: mime, size: file.size, parts: 1 };
+      });
+    }
+    // Bigger than one storage upload: send it in parts under <uid>/chunks/<id>/.
+    var totalParts = Math.ceil(file.size / CHUNK_BYTES);
+    var base = state.me.id + '/chunks/' + rand + '/';
+    var chain = Promise.resolve();
+    for (var p = 1; p <= totalParts; p++) {
+      (function (partNo) {
+        chain = chain.then(function () {
+          if (onProgress) onProgress(partNo, totalParts);
+          var blob = file.slice((partNo - 1) * CHUNK_BYTES, Math.min(partNo * CHUNK_BYTES, file.size));
+          var partPath = base + pad6(partNo) + '.part';
+          return sb.storage.from(CFG.BUCKET).upload(partPath, blob, {
+            contentType: 'application/octet-stream',
+            cacheControl: '3600',
+            upsert: false
+          }).then(function (res) {
+            if (res.error) throw new Error('Upload failed for "' + file.name + '" (part ' + partNo + ' of ' + totalParts + '): ' + errText(res.error));
+          });
+        });
+      })(p);
+    }
+    return chain.then(function () {
+      return { path: base + pad6(1) + '.part', name: file.name, mime: mime, size: file.size, parts: totalParts };
     });
   }
 
@@ -1060,7 +1192,9 @@
     files.forEach(function (f, i) {
       chain = chain.then(function () {
         setUploadStatus('Uploading ' + (i + 1) + ' of ' + files.length + ': ' + f.name);
-        return uploadOne(f).then(function (d) { descriptors.push(d); });
+        return uploadOne(f, function (part, total) {
+          setUploadStatus('Uploading ' + (i + 1) + ' of ' + files.length + ': ' + f.name + ' (part ' + part + ' of ' + total + ')');
+        }).then(function (d) { descriptors.push(d); });
       });
     });
 
@@ -1299,10 +1433,11 @@
     }
     members.forEach(function (m) {
       var isOwner = m.role === 'owner' || String(m.email).toLowerCase() === CFG.OWNER_EMAIL;
+      var isGuest = m.role === 'guest' || String(m.email).toLowerCase() === GUEST_EMAIL;
       var isSelf = state.me && m.id === state.me.id;
       var av = h('span', { class: 'avatar avatar-sm', 'aria-hidden': 'true' });
       paintAvatar(av, m.display_name, m.role, m.avatar_path);
-      var roleKey = isTeamRole(m.role) ? m.role : 'agent';
+      var roleKey = m.role === 'guest' ? 'guest' : (isTeamRole(m.role) ? m.role : 'agent');
 
       var nameRow = h('span', { class: 'member-name' },
         h('span', { text: m.display_name }),
@@ -1312,10 +1447,12 @@
       );
 
       var controls = h('div', { class: 'member-controls' });
-      if (isOwner || isSelf) {
+      if (isOwner || isSelf || isGuest) {
         controls.appendChild(h('span', {
           class: 'member-protected',
-          text: isOwner ? 'Owner account — protected from changes and removal' : 'This is your own account — manage it from another admin login'
+          text: isOwner ? 'Owner account — protected from changes and removal'
+            : isGuest ? 'Guest account — protected from changes and removal'
+            : 'This is your own account — manage it from another admin login'
         }));
       } else {
         var sel = h('select', { class: 'select', 'aria-label': 'Role for ' + m.display_name });
@@ -1453,7 +1590,7 @@
 
   function openProfile() {
     closeMainMenu();
-    if (!state.me) return;
+    if (!state.me || state.me.role === 'guest') return;
     setProfileMsg('profileError', '');
     setProfileMsg('profileNotice', '');
     $('profileFileInput').value = '';
@@ -1596,8 +1733,10 @@
     bar.textContent = '';
     if (!t) { bar.hidden = true; return; }
     bar.hidden = false;
-    bar.appendChild(h('span', { class: 'thread-bar-title' }, h('span', { class: 'thread-dot' }), t.title));
-    if (t.parent_id) {
+    bar.appendChild(h('span', { class: 'thread-bar-title' }, h('span', { class: 'thread-dot' + (t.is_guest ? ' guest' : '') }), t.title));
+    if (t.is_guest) {
+      bar.appendChild(h('span', { class: 'thread-bar-parent thread-bar-guest', text: state.me && state.me.role === 'guest' ? 'Guest feed' : 'Guest feed · guests and admins' }));
+    } else if (t.parent_id) {
       var parent = state.threads.filter(function (x) { return x.id === t.parent_id; })[0];
       bar.appendChild(h('span', { class: 'thread-bar-parent', text: 'Subroot of ' + (parent ? parent.title : 'root feed') }));
     } else {
@@ -1606,7 +1745,7 @@
   }
 
   function loadThreads(initial) {
-    return sb.from('team_threads').select('id,title,parent_id,created_at').order('created_at', { ascending: true }).then(function (res) {
+    return sb.from('team_threads').select('id,title,parent_id,created_at,is_guest').order('created_at', { ascending: true }).then(function (res) {
       if (res.error) {
         if (initial) toast('Could not load chat feeds: ' + errText(res.error), 'error');
         return;
@@ -1627,9 +1766,9 @@
   }
 
   function refreshThreads() {
-    return sb.from('team_threads').select('id,title,parent_id,created_at').order('created_at', { ascending: true }).then(function (res) {
+    return sb.from('team_threads').select('id,title,parent_id,created_at,is_guest').order('created_at', { ascending: true }).then(function (res) {
       if (res.error || !res.data) return;
-      var same = res.data.length === state.threads.length && res.data.every(function (t, i) { return state.threads[i] && state.threads[i].id === t.id && state.threads[i].title === t.title && state.threads[i].parent_id === t.parent_id; });
+      var same = res.data.length === state.threads.length && res.data.every(function (t, i) { return state.threads[i] && state.threads[i].id === t.id && state.threads[i].title === t.title && state.threads[i].parent_id === t.parent_id && state.threads[i].is_guest === t.is_guest; });
       if (same) return;
       state.threads = res.data;
       renderThreadBar();
@@ -1686,7 +1825,7 @@
       var titleIn = h('input', { type: 'text', class: 'ws-input', placeholder: 'Name of the new chat feed', maxlength: '80', 'aria-label': 'New chat feed name' });
       var parentSel = h('select', { class: 'ws-input', 'aria-label': 'New feed type' });
       parentSel.appendChild(h('option', { value: '', text: 'New root chat feed' }));
-      roots.forEach(function (r) { parentSel.appendChild(h('option', { value: r.id, text: 'Subroot of: ' + r.title })); });
+      roots.forEach(function (r) { if (!r.is_guest) parentSel.appendChild(h('option', { value: r.id, text: 'Subroot of: ' + r.title })); });
       var addBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', text: 'Add to tree' });
       function submitThread() {
         var title = titleIn.value.trim();
@@ -1773,19 +1912,19 @@
       bubbles.forEach(function (b) {
         var t = b.t;
         var btn = h('button', {
-          class: 'tree-bubble ' + (b.sub ? 'subroot' : 'root') + (t.id === state.threadId ? ' active' : ''),
+          class: 'tree-bubble ' + (b.sub ? 'subroot' : 'root') + (t.is_guest ? ' guest' : '') + (t.id === state.threadId ? ' active' : ''),
           type: 'button',
-          title: (b.sub ? 'Subroot: ' : 'Chat feed: ') + t.title,
+          title: (b.sub ? 'Subroot: ' : (t.is_guest ? 'Guest feed: ' : 'Chat feed: ')) + t.title,
           onclick: function () { selectThread(t.id); }
         },
-          h('span', { class: 'bubble-kind', text: b.sub ? 'Subroot' : 'Chat feed' }),
+          h('span', { class: 'bubble-kind', text: b.sub ? 'Subroot' : (t.is_guest ? 'Guest feed' : 'Chat feed') }),
           h('span', { class: 'bubble-title', text: t.title })
         );
         btn.style.left = b.x + 'px';
         btn.style.top = b.y + 'px';
         btn.style.width = W + 'px';
         btn.style.height = H + 'px';
-        if (privileged && !b.sub && focusBuilder) {
+        if (privileged && !b.sub && !t.is_guest && focusBuilder) {
           var addSub = h('button', { class: 'bubble-subadd', type: 'button', title: 'Add a subroot under ' + t.title, text: '＋ subroot' });
           addSub.addEventListener('click', function (ev) {
             ev.stopPropagation();
@@ -1834,6 +1973,11 @@
 
   // ------------------------------------------------------------------ wiring
   function wire() {
+    var hint = $('composerHint');
+    if (hint) {
+      hint.textContent = 'Enter sends · Shift+Enter new line · Paste or drop files here · Max ' + formatBytes(MAX_BYTES) + ' per file · Bigger files are split into parts · Up to ' + CFG.MAX_ATTACHMENTS_PER_MESSAGE + ' files per message';
+    }
+    if ($('attachBtn')) $('attachBtn').title = 'Attach files (up to ' + formatBytes(MAX_BYTES) + ' each; bigger files are split into parts)';
     $('adminBtn').addEventListener('click', function () {
       showLoginError('');
       showView('login');
@@ -1843,6 +1987,7 @@
       showView('landing');
     });
     $('loginForm').addEventListener('submit', handleLoginSubmit);
+    $('guestBtn').addEventListener('click', handleGuestSignIn);
     $('signOutBtn').addEventListener('click', function () { signOut(''); showView('landing'); $('loginEmail').value = ''; $('loginPassword').value = ''; });
     $('adminConsoleBtn').addEventListener('click', openAdmin);
     $('menuBtn').addEventListener('click', function (ev) { ev.stopPropagation(); toggleMainMenu(); });
